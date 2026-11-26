@@ -1,0 +1,3 @@
+- single loop for greyscale and sobel
+- 32 bit bus access and not 8 bit...
+- cut image into smaller pieces for cache optimization (less cache misses)

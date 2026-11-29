@@ -7,6 +7,11 @@
 #include <delay.h>
 #include <perf.h>
 
+#include <cache.h>
+#include <platform.h>
+#include <spr.h>
+#include <uart.h>
+
 #define PIXEL_AMOUNT 640 * 480
 volatile uint16_t rgb565[PIXEL_AMOUNT];
 volatile uint8_t grayscale[PIXEL_AMOUNT];
@@ -103,7 +108,78 @@ static void sobelFilter(uint32_t width, uint32_t height,
     }
 }
 
+void cache_init(){
+    icache_enable(0);
+    dcache_enable(0);
+
+    icache_write_cfg(CACHE_SIZE_8K | CACHE_TWO_WAY | CACHE_REPLACE_LRU | CACHE_FLUSH);
+    dcache_write_cfg(CACHE_SIZE_8K | CACHE_TWO_WAY | CACHE_REPLACE_LRU |
+                     CACHE_WRITE_THROUGH | CACHE_FLUSH);
+
+    icache_enable(1);
+    dcache_enable(0);
+
+    cache_printinfo(dcache_read_cfg());
+}
+
+// Reset the CPU back into the BIOS so the next program can be uploaded without
+// pressing the reset button. Writing any value to SPR 0xE00E (group 28, reg 14)
+// resets only the CPU; SDRAM and peripherals keep their state.
+static void __attribute__((noreturn)) soft_reset(void) {
+    printf("Program finished, resetting CPU\n");
+    uart_wait_tx((volatile char*)UART_BASE); // let the UART send the last characters
+    SPR_WRITE(0xE00E, 1);
+    while (1)
+        ;
+}
+
+// performance counters used for the cache statistics
+#define CNT_INSTR   PERF_COUNTER_0 // executed instructions -> CPI
+#define CNT_DACCESS PERF_COUNTER_1 // cached D$ reads + writes
+#define CNT_DMISS   PERF_COUNTER_2 // D$ misses
+#define CNT_DSTALL  PERF_COUNTER_3 // cycles the pipeline is stalled by the D$
+#define CNT_IMISS   PERF_COUNTER_4 // I$ misses
+
+// The masks can only be written while profiling is stopped, so call this
+// once before the first perf_start(). perf_start() resets all counters.
+static void perf_setup_cache_counters(void) {
+    perf_stop();
+    perf_set_mask(CNT_INSTR, PERF_EXECUTED_INSTRUCTIONS_MASK);
+    // a mask with several events counts the cycles where any of them is active;
+    // the D$ handles one access per cycle, so this is reads + writes
+    perf_set_mask(CNT_DACCESS, PERF_DCACHE_CACHE_READ_MASK | PERF_DCACHE_CACHE_WRITE_MASK);
+    perf_set_mask(CNT_DMISS, PERF_DCACHE_MISS_MASK);
+    perf_set_mask(CNT_DSTALL, PERF_DCACHE_PIPE_STALL_MASK);
+    perf_set_mask(CNT_IMISS, PERF_ICACHE_MISS_MASK);
+}
+
+static void perf_print_cache_stats(const char* name) {
+    uint64_t cycles = perf_read_counter(PERF_COUNTER_RUNTIME);
+    uint64_t instr = perf_read_counter(CNT_INSTR);
+    uint64_t daccess = perf_read_counter(CNT_DACCESS);
+    uint64_t dmiss = perf_read_counter(CNT_DMISS);
+    uint64_t dstall = perf_read_counter(CNT_DSTALL);
+    uint64_t imiss = perf_read_counter(CNT_IMISS);
+
+    uint64_t cpi = instr ? (cycles * 100) / instr : 0;              // x100
+    uint64_t dmiss_rate = daccess ? (dmiss * 10000) / daccess : 0;  // % x100
+    uint64_t dstall_pct = cycles ? (dstall * 10000) / cycles : 0;   // % x100
+
+    printf("--- %s ---\n", name);
+    printf("  cycles             : %llu\n", cycles);
+    printf("  instructions       : %llu\n", instr);
+    printf("  CPI                : %llu.%02llu\n", cpi / 100, cpi % 100);
+    printf("  D$ accesses        : %llu\n", daccess);
+    printf("  D$ misses          : %llu\n", dmiss);
+    printf("  D$ miss rate       : %llu.%02llu %%\n", dmiss_rate / 100, dmiss_rate % 100);
+    printf("  D$ stall cycles    : %llu (%llu.%02llu %% of cycles)\n", dstall,
+           dstall_pct / 100, dstall_pct % 100);
+    printf("  I$ misses          : %llu\n", imiss);
+}
+
 int main() {
+
+    cache_init();
 
     printf("Starting camera software profiling program\n");
 
@@ -126,6 +202,7 @@ int main() {
     vga[0] = swap_u32(camParams.nrOfPixelsPerLine);
 
     perf_init();
+    perf_setup_cache_counters();
 
     perf_start();
     // capture the camera image
@@ -145,7 +222,7 @@ int main() {
     grayscaleFilter();
     perf_stop();
     delay_blocking_usec(1);
-    perf_print_cycles(PERF_COUNTER_RUNTIME, "Grayscale cycles");
+    perf_print_cache_stats("Grayscale");
     perf_print_time(PERF_COUNTER_RUNTIME, "Grayscale time");
 
     // measure the complete sobel filter
@@ -153,7 +230,7 @@ int main() {
     sobelFilter(camParams.nrOfPixelsPerLine, camParams.nrOfLinesPerImage, 128);
     perf_stop();
     delay_blocking_usec(1);
-    perf_print_cycles(PERF_COUNTER_RUNTIME, "Sobel filter cycles");
+    perf_print_cache_stats("Sobel filter");
     perf_print_time(PERF_COUNTER_RUNTIME, "Sobel filter time");
 
     // pre compute the line/pixel where to apply the kernel
@@ -167,9 +244,10 @@ int main() {
     kernel_result = sobelKernel(test_line, camParams.nrOfPixelsPerLine, test_pixel);
     perf_stop();
     delay_blocking_usec(1);
-    perf_print_cycles(PERF_COUNTER_RUNTIME, "Single sobel kernel cycles");
+    perf_print_cache_stats("Single sobel kernel");
     printf("Single sobel kernel result     : %lu\n", (unsigned long)kernel_result);
 
+    soft_reset();
     return 0;
 }
 

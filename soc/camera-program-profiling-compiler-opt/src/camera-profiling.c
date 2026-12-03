@@ -12,11 +12,13 @@
 #include <spr.h>
 #include <uart.h>
 
-#define PIXEL_AMOUNT 640 * 480
+#define WIDTH 640
+#define HEIGHT 480
+#define PIXEL_AMOUNT (WIDTH * HEIGHT)
 #define SAMPLED_IMAGES 10
 
 volatile uint16_t rgb565[PIXEL_AMOUNT];
-volatile uint8_t grayscale[PIXEL_AMOUNT];
+uint8_t grayscale[PIXEL_AMOUNT];
 volatile uint8_t sobel[PIXEL_AMOUNT];
 
 static inline __attribute__((always_inline)) uint32_t rgb_to_grayscale(uint16_t rgb) {
@@ -47,6 +49,29 @@ static void grayscaleFilter() {
             dst[idx] = (gray1 << 24) | (gray2 << 16) | (gray3 << 8) | gray4;
     }
 
+}
+
+
+// compute grayscale filter on a single line
+// iterate 4 by 4 to be 32 bits aligned
+static void grayscaleFilterLine(uint32_t line){
+
+    const uint32_t* restrict src = (const uint32_t*)rgb565;
+    uint32_t* restrict dst = (uint32_t*) grayscale;
+    // idx counts 32-bit output words (4 pixels each)
+    const uint32_t start = line * (WIDTH / 4);
+    const uint32_t end = start + (WIDTH / 4);
+    for(uint32_t idx = start; idx < end; idx++){
+        uint32_t in1 = swap_u32(src[2*idx]);
+        uint32_t in2 = swap_u32(src[2*idx+1]);
+
+        uint8_t gray1 = rgb_to_grayscale(in1 & 0xFFFF);
+        uint8_t gray2 = rgb_to_grayscale(in1 >> 16);
+        uint8_t gray3 = rgb_to_grayscale(in2 & 0xFFFF);
+        uint8_t gray4 = rgb_to_grayscale(in2 >> 16);
+
+        dst[idx] = (gray1 << 24) | (gray2 << 16) | (gray3 << 8) | gray4;
+    }
 }
 
 // always_inline: inlined at every call site, like a macro, but type-checked
@@ -110,16 +135,40 @@ static void sobelFilter(uint32_t width, uint32_t height,
     }
 }
 
+// compute sobel on a single line, needs the grayscale of line-1, line and line+1
+static void sobelFilterLine(uint32_t line, uint32_t width, uint32_t threshold) {
+
+    uint32_t *dst = (uint32_t *)sobel;
+
+    // the first and last pixel of a line have no full 3x3 neighbourhood -> 0
+    for (uint32_t pixel = 0; pixel < width; pixel += 4) {
+        uint32_t r0 = (pixel > 0) ? sobelKernel(line, width, pixel) : 0;
+        uint32_t r1 = sobelKernel(line, width, pixel + 1);
+        uint32_t r2 = sobelKernel(line, width, pixel + 2);
+        uint32_t r3 = (pixel + 4 < width) ? sobelKernel(line, width, pixel + 3) : 0;
+
+        // big endian: the leftmost pixel is the most significant byte
+        uint32_t packed =
+            ((r0 > threshold) ? 0xFF000000 : 0) |
+            ((r1 > threshold) ? 0x00FF0000 : 0) |
+            ((r2 > threshold) ? 0x0000FF00 : 0) |
+            ((r3 > threshold) ? 0x000000FF : 0);
+
+        dst[line * (width / 4) + pixel / 4] = packed;
+    }
+}
+
+
 void cache_init(){
     icache_enable(0);
     dcache_enable(0);
 
     // the config fields are only taken when CACHE_FLUSH (bit 29) is 0
-    icache_write_cfg(CACHE_SIZE_2K | CACHE_TWO_WAY | CACHE_REPLACE_LRU);
+    icache_write_cfg(CACHE_SIZE_8K | CACHE_TWO_WAY | CACHE_REPLACE_LRU);
     dcache_write_cfg(CACHE_SIZE_4K | CACHE_FOUR_WAY | CACHE_REPLACE_LRU | CACHE_WRITE_BACK | CACHE_MESI | CACHE_SNARFING_ENABLE);
 
     icache_enable(1);
-    dcache_enable(0);
+    dcache_enable(1);
 
     // the flush only runs on an enabled cache
     dcache_flush();
@@ -168,8 +217,13 @@ struct stats_counter{
     uint64_t dstall;
     uint64_t imiss;
 };
+
+/*
 static struct stats_counter grayscale_stats;
 static struct stats_counter sobel_stats;
+*/
+static struct stats_counter cache_opt_stats;
+
 
 static void count_stats(struct stats_counter* counter){
     counter->counts++;
@@ -221,8 +275,11 @@ static void perf_print_stats(const char* name, const struct stats_counter* count
 
 // Average cycles per pixel of the complete processing (grayscale + sobel)
 static void print_cycles_per_pixel(void) {
+    /*
     uint64_t cycles = grayscale_stats.cycles / grayscale_stats.counts +
                       sobel_stats.cycles / sobel_stats.counts;
+    */
+    uint64_t cycles = cache_opt_stats.cycles / cache_opt_stats.counts;
     uint64_t cpp = (cycles * 100) / (PIXEL_AMOUNT); // x100
 
     printf("--- Total (grayscale + sobel) ---\n");
@@ -258,8 +315,12 @@ int main() {
 
     perf_init();
     perf_setup_cache_counters();
+
+    /*
     count_reset(&grayscale_stats);
     count_reset(&sobel_stats);
+    */
+    count_reset(&cache_opt_stats);
 
     for(int i = 0; i < SAMPLED_IMAGES; i++){
 
@@ -270,6 +331,7 @@ int main() {
         vga[2] = swap_u32(2);
         vga[3] = swap_u32((uint32_t)&sobel[0]);
 
+        /*
         // measure the grayscale conversion
         perf_start();
         grayscaleFilter();
@@ -283,9 +345,29 @@ int main() {
         perf_stop();
         delay_blocking_usec(1);
         count_stats(&sobel_stats);
+        */
+
+        // the D$ does not snoop the camera: drop stale data of the previous image
+        dcache_flush();
+
+        perf_start();
+        grayscaleFilterLine(0);
+        grayscaleFilterLine(1);
+        for (uint32_t line = 1; line < HEIGHT - 1; line++) {
+            grayscaleFilterLine(line + 1);
+            sobelFilterLine(line, camParams.nrOfPixelsPerLine, 128);
+        }
+        // write the last dirty lines back so that the VGA sees them
+        dcache_flush();
+        perf_stop();
+        delay_blocking_usec(1);
+        count_stats(&cache_opt_stats);
     }
+    /*
     perf_print_stats("Grayscale (average per image)", &grayscale_stats);
     perf_print_stats("Sobel (average per image)", &sobel_stats);
+    */
+    perf_print_stats("Optimised cache perf", &cache_opt_stats);
     print_cycles_per_pixel();
     soft_reset();
     return 0;

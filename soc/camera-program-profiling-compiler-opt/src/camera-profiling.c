@@ -13,6 +13,8 @@
 #include <uart.h>
 
 #define PIXEL_AMOUNT 640 * 480
+#define SAMPLED_IMAGES 10
+
 volatile uint16_t rgb565[PIXEL_AMOUNT];
 volatile uint8_t grayscale[PIXEL_AMOUNT];
 volatile uint8_t sobel[PIXEL_AMOUNT];
@@ -112,12 +114,15 @@ void cache_init(){
     icache_enable(0);
     dcache_enable(0);
 
-    icache_write_cfg(CACHE_SIZE_8K | CACHE_TWO_WAY | CACHE_REPLACE_LRU | CACHE_FLUSH);
-    dcache_write_cfg(CACHE_SIZE_8K | CACHE_TWO_WAY | CACHE_REPLACE_LRU |
-                     CACHE_WRITE_THROUGH | CACHE_FLUSH);
+    // the config fields are only taken when CACHE_FLUSH (bit 29) is 0
+    icache_write_cfg(CACHE_SIZE_2K | CACHE_TWO_WAY | CACHE_REPLACE_LRU);
+    dcache_write_cfg(CACHE_SIZE_4K | CACHE_FOUR_WAY | CACHE_REPLACE_LRU | CACHE_WRITE_BACK | CACHE_MESI | CACHE_SNARFING_ENABLE);
 
     icache_enable(1);
     dcache_enable(0);
+
+    // the flush only runs on an enabled cache
+    dcache_flush();
 
     cache_printinfo(dcache_read_cfg());
 }
@@ -153,13 +158,48 @@ static void perf_setup_cache_counters(void) {
     perf_set_mask(CNT_IMISS, PERF_ICACHE_MISS_MASK);
 }
 
-static void perf_print_cache_stats(const char* name) {
-    uint64_t cycles = perf_read_counter(PERF_COUNTER_RUNTIME);
-    uint64_t instr = perf_read_counter(CNT_INSTR);
-    uint64_t daccess = perf_read_counter(CNT_DACCESS);
-    uint64_t dmiss = perf_read_counter(CNT_DMISS);
-    uint64_t dstall = perf_read_counter(CNT_DSTALL);
-    uint64_t imiss = perf_read_counter(CNT_IMISS);
+// Counter for cache stats
+struct stats_counter{
+    uint64_t counts;
+    uint64_t cycles;
+    uint64_t instr;
+    uint64_t daccess;
+    uint64_t dmiss;
+    uint64_t dstall;
+    uint64_t imiss;
+};
+static struct stats_counter grayscale_stats;
+static struct stats_counter sobel_stats;
+
+static void count_stats(struct stats_counter* counter){
+    counter->counts++;
+    counter->cycles += perf_read_counter(PERF_COUNTER_RUNTIME);
+    counter->instr += perf_read_counter(CNT_INSTR);
+    counter->daccess += perf_read_counter(CNT_DACCESS);
+    counter->dmiss += perf_read_counter(CNT_DMISS);
+    counter->dstall += perf_read_counter(CNT_DSTALL);
+    counter->imiss += perf_read_counter(CNT_IMISS);
+}
+
+static void count_reset(struct stats_counter* counter){
+    counter->counts = 0;
+    counter->cycles = 0;
+    counter->instr = 0;
+    counter->daccess = 0;
+    counter->dmiss = 0;
+    counter->dstall = 0;
+    counter->imiss = 0;
+}
+
+static void perf_print_stats(const char* name, const struct stats_counter* counter) {
+
+    // Compute average over total cycles
+    uint64_t cycles = counter->cycles / counter->counts;
+    uint64_t instr = counter->instr / counter->counts;
+    uint64_t daccess = counter->daccess / counter->counts;
+    uint64_t dmiss = counter->dmiss / counter->counts;
+    uint64_t dstall = counter->dstall / counter->counts;
+    uint64_t imiss = counter->imiss / counter->counts;
 
     uint64_t cpi = instr ? (cycles * 100) / instr : 0;              // x100
     uint64_t dmiss_rate = daccess ? (dmiss * 10000) / daccess : 0;  // % x100
@@ -175,13 +215,28 @@ static void perf_print_cache_stats(const char* name) {
     printf("  D$ stall cycles    : %llu (%llu.%02llu %% of cycles)\n", dstall,
            dstall_pct / 100, dstall_pct % 100);
     printf("  I$ misses          : %llu\n", imiss);
+    perf_time_t t = perf_cycles_to_time(cycles);
+    printf("%-32s : %02u:%02u:%02u.%03u\n", "execution time", t.h, t.m, t.s, t.ms);
+}
+
+// Average cycles per pixel of the complete processing (grayscale + sobel)
+static void print_cycles_per_pixel(void) {
+    uint64_t cycles = grayscale_stats.cycles / grayscale_stats.counts +
+                      sobel_stats.cycles / sobel_stats.counts;
+    uint64_t cpp = (cycles * 100) / (PIXEL_AMOUNT); // x100
+
+    printf("--- Total (grayscale + sobel) ---\n");
+    printf("  cycles             : %llu\n", cycles);
+    printf("  cycles/pixel       : %llu.%02llu\n", cpp / 100, cpp % 100);
+    perf_time_t t = perf_cycles_to_time(cycles);
+    printf("%-32s : %02u:%02u:%02u.%03u\n", "total execution time", t.h, t.m, t.s, t.ms);
 }
 
 int main() {
 
     cache_init();
 
-    printf("Starting camera software profiling program\n");
+    printf("Starting camera software profiling program (cache optimisation)\n");
 
     volatile uint32_t* switches = (uint32_t*)SWITCHES_BASE_ADDRESS;
     volatile uint32_t* vga = (uint32_t*)VGA_BASE_ADDRESS;
@@ -203,50 +258,35 @@ int main() {
 
     perf_init();
     perf_setup_cache_counters();
+    count_reset(&grayscale_stats);
+    count_reset(&sobel_stats);
 
-    perf_start();
-    // capture the camera image
-    takeSingleImageBlocking((uint32_t)&rgb565[0]);
-    perf_stop();
-    delay_blocking_usec(1);
-    perf_print_cycles(PERF_COUNTER_RUNTIME, "Image Capture cycles");
-    perf_print_time(PERF_COUNTER_RUNTIME,"Image Capture time");
+    for(int i = 0; i < SAMPLED_IMAGES; i++){
 
+        // capture the camera image
+        takeSingleImageBlocking((uint32_t)&rgb565[0]);
 
-    vga[1] = swap_u32(camParams.nrOfLinesPerImage);
-    vga[2] = swap_u32(2);
-    vga[3] = swap_u32((uint32_t)&sobel[0]);
+        vga[1] = swap_u32(camParams.nrOfLinesPerImage);
+        vga[2] = swap_u32(2);
+        vga[3] = swap_u32((uint32_t)&sobel[0]);
 
-    // measure the grayscale conversion
-    perf_start();
-    grayscaleFilter();
-    perf_stop();
-    delay_blocking_usec(1);
-    perf_print_cache_stats("Grayscale");
-    perf_print_time(PERF_COUNTER_RUNTIME, "Grayscale time");
+        // measure the grayscale conversion
+        perf_start();
+        grayscaleFilter();
+        perf_stop();
+        delay_blocking_usec(1);
+        count_stats(&grayscale_stats);
 
-    // measure the complete sobel filter
-    perf_start();
-    sobelFilter(camParams.nrOfPixelsPerLine, camParams.nrOfLinesPerImage, 128);
-    perf_stop();
-    delay_blocking_usec(1);
-    perf_print_cache_stats("Sobel filter");
-    perf_print_time(PERF_COUNTER_RUNTIME, "Sobel filter time");
-
-    // pre compute the line/pixel where to apply the kernel
-    uint32_t test_pixel = camParams.nrOfPixelsPerLine / 2;
-    uint32_t test_line = camParams.nrOfLinesPerImage / 2;
-
-    // measure the cycles to compute a single kernel
-    // (result stored in a volatile so the compiler cannot drop the computation)
-    volatile uint32_t kernel_result;
-    perf_start();
-    kernel_result = sobelKernel(test_line, camParams.nrOfPixelsPerLine, test_pixel);
-    perf_stop();
-    delay_blocking_usec(1);
-    perf_print_cache_stats("Single sobel kernel");
-    printf("Single sobel kernel result     : %lu\n", (unsigned long)kernel_result);
-
+        // measure the sobel filter (perf_start() resets the counters)
+        perf_start();
+        sobelFilter(camParams.nrOfPixelsPerLine, camParams.nrOfLinesPerImage, 128);
+        perf_stop();
+        delay_blocking_usec(1);
+        count_stats(&sobel_stats);
+    }
+    perf_print_stats("Grayscale (average per image)", &grayscale_stats);
+    perf_print_stats("Sobel (average per image)", &sobel_stats);
+    print_cycles_per_pixel();
     soft_reset();
     return 0;
 }

@@ -4,7 +4,7 @@
 
 port := env("FPGA_PORT", "/dev/ttyUSB1")
 # BIOS command that starts the loaded program (this bitstream's BIOS uses "$")
-start := env("FPGA_START", "$")
+start := env("FPGA_START", "**")
 
 # list available programs
 default:

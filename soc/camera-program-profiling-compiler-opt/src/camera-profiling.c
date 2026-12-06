@@ -291,8 +291,6 @@ static void print_cycles_per_pixel(void) {
 
 int main() {
 
-    cache_init();
-
     printf("Starting camera software profiling program (cache optimisation)\n");
 
     volatile uint32_t* switches = (uint32_t*)SWITCHES_BASE_ADDRESS;
@@ -309,6 +307,10 @@ int main() {
     printf("NrOfLines  : %d\n", camParams.nrOfLinesPerImage);
     printf("PCLK (kHz) : %d\n", camParams.pixelClockInkHz);
     printf("FPS        : %d\n", camParams.framesPerSecond);
+
+    // enable the caches only after the camera is configured: the camera init
+    // (I2C + delay + camera CIs) returns 0/garbage when run with the caches on
+    cache_init();
 
     // Display configuration
     vga[0] = swap_u32(camParams.nrOfPixelsPerLine);

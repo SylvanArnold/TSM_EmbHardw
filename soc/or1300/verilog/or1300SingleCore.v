@@ -481,12 +481,12 @@ module or1300SingleCore ( input wire         clock12MHz,
   wire        s_cpu1IcacheRequestBus, s_cpu1DcacheRequestBus;
   wire        s_cpu1IcacheBusAccessGranted, s_cpu1DcacheBusAccessGranted;
   wire        s_cpu1BeginTransaction, s_cpu1EndTransaction, s_cpu1ReadNotWrite;
-  wire [31:0] s_cpu1AddressData, s_fractalResult, s_delayResult, s_i2cCiResult, s_camCiResult;
+  wire [31:0] s_cpu1AddressData, s_fractalResult, s_delayResult, s_i2cCiResult, s_camCiResult, s_grayscaleResult;
   wire [3:0]  s_cpu1byteEnables;
   wire        s_cpu1DataValid, s_cpu1PrivateData, s_cpu1PrivateDirty, s_camCiDone;
   wire [7:0]  s_cpu1BurstSize;
   wire        s_spm1Irq;
-  wire        s_myBarrierValue, s_softBios, s_fractalDone, s_delayCiDone, s_i2cCiDone;
+  wire        s_myBarrierValue, s_softBios, s_fractalDone, s_delayCiDone, s_i2cCiDone, s_grayscaleCiDone;
   wire [7:0]  s_barrierValues = {8{s_myBarrierValue}};
   reg [31:0]  s_cpu1stackTopReg;
 
@@ -502,10 +502,10 @@ module or1300SingleCore ( input wire         clock12MHz,
   assign s_cpu1IrqVector[2] = s_dipswitchIrq;
   assign s_cpu1IrqVector[1] = s_spm1Irq;
   assign s_cpu1IrqVector[0] = s_uartIrq;
-  assign s_cpu1CiDone = s_hdmiDone | s_swapByteDone | s_flashDone | s_fractalDone | s_delayCiDone | s_i2cCiDone | s_camCiDone;
+  assign s_cpu1CiDone = s_hdmiDone | s_swapByteDone | s_flashDone | s_fractalDone | s_delayCiDone | s_i2cCiDone | s_camCiDone | s_grayscaleCiDone;
   assign s_cpu1Enabled = 1'b1;
   assign s_cpu1ProfilingActive = 1'b1;
-  assign s_cpu1CiResult = s_hdmiResult | s_swapByteResult | s_flashResult | s_fractalResult | s_delayResult | s_i2cCiResult | s_camCiResult;
+  assign s_cpu1CiResult = s_hdmiResult | s_swapByteResult | s_flashResult | s_fractalResult | s_delayResult | s_i2cCiResult | s_camCiResult | s_grayscaleResult;
 
   or1300Top #( .processorId(1),
                .NumberOfProcessors(1),
@@ -686,6 +686,18 @@ module or1300SingleCore ( input wire         clock12MHz,
              .ciValueB(s_cpu1CiDataB),
              .ciDone(s_delayCiDone),
              .ciResult(s_delayResult));
+
+  rgb2grayscale #(
+             .customInstructionId(8'd64) ) grayscale
+            (.clock(s_systemClock),
+             .reset(s_cpuReset),
+             .ciStart(s_cpu1CiStart),
+             .ciCke(s_cpu1CiCke),
+             .ciN(s_cpu1CiN),
+             .ciValueA(s_cpu1CiDataA),
+             .ciValueB(s_cpu1CiDataB),
+             .ciDone(s_grayscaleCiDone),
+             .ciResult(s_grayscaleResult));
 
   /*
    *

@@ -24,6 +24,7 @@ read -sv verilog/i2c/i2cMaster.v
 read -sv verilog/i2c/i2cCustomInstr.v
 read -sv verilog/camera/camera.v
 read -sv verilog/delay/delayIse.v
+read -sv verilog/grayscale/grayScale.v
 read -sv verilog/sevenSegments/sevenSegmentUpdate.v
 read -sv verilog/sevenSegments/sevenSegments.v
 read -sv verilog/switches/debouncerWithIrq.v

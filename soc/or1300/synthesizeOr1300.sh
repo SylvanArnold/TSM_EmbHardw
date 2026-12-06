@@ -10,7 +10,7 @@ SCRIPT_DIR=$(cd -- "$( dirname -- "$BASH_SOURCE[0]" )" &> /dev/null && pwd)
 cd "$SCRIPT_DIR"
 
 # Clean-up previous run
-rm or1300SingleCore.*
+rm -f or1300SingleCore.*
 
 # Synthesize
 yosys -D GECKO5Education -s yosysOr1300.script

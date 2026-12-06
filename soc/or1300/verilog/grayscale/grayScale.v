@@ -21,11 +21,6 @@ module rgb2grayscale #(
     wire isMyCi = (ciN == customInstructionId)
                   ? ciStart & ciCke : 1'b0;
 
-    reg s_doneReg;
-
-    // Registered grayscale result
-    reg [31:0] pixGrayscaleReg2;
-
     /*
      * Extract RGB565 pixels
      */
@@ -70,33 +65,9 @@ module rgb2grayscale #(
     endgenerate
 
     /*
-     * Register results
+     * Outputs: single-cycle CI like swapByte
      */
-    always @(posedge clock or posedge reset) begin
-
-        if (reset) begin
-            s_doneReg <= 1'b0;
-            pixGrayscaleReg2 <= 32'b0;
-        end
-        else begin
-            s_doneReg <= isMyCi;
-
-            if (isMyCi) begin
-                pixGrayscaleReg2 <= {
-                    grayscale[0],
-                    grayscale[1],
-                    grayscale[2],
-                    grayscale[3]
-                };
-            end
-        end
-
-    end
-
-    /*
-     * Outputs
-     */
-    assign ciDone   = s_doneReg;
-    assign ciResult = s_doneReg ? pixGrayscaleReg2 : 32'd0;
+    assign ciDone   = isMyCi;
+    assign ciResult = isMyCi ? {grayscale[0], grayscale[1], grayscale[2], grayscale[3]} : 32'd0;
 
 endmodule

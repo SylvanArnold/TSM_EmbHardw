@@ -344,7 +344,7 @@ int main() {
     */
     perf_print_stats("Optimised cache perf", &cache_opt_stats);
     print_cycles_per_pixel();
-    soft_reset();
+    //soft_reset();
     return 0;
 }
 

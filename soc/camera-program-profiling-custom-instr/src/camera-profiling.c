@@ -266,7 +266,7 @@ static void print_cycles_per_pixel(void) {
 
 int main() {
 
-    printf("Starting camera software profiling program (cache optimisation)\n");
+    printf("Starting camera software profiling program (custom instructions)\n");
 
     volatile uint32_t* switches = (uint32_t*)SWITCHES_BASE_ADDRESS;
     volatile uint32_t* vga = (uint32_t*)VGA_BASE_ADDRESS;

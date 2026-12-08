@@ -115,32 +115,6 @@ static inline __attribute__((always_inline)) uint32_t sobelKernel(uint32_t line,
     return (uint32_t)result;
 }
 
-static void sobelFilter(uint32_t width, uint32_t height,
-                        uint32_t threshold) {
-
-    uint32_t *dst = (uint32_t *)sobel;
-
-    for (uint32_t line = 1; line < height - 1; line++) {
-
-        uint32_t pixel = 1;
-
-        for (; pixel + 3 < width - 1; pixel += 4) {
-            uint32_t r0 = sobelKernel(line, width, pixel);
-            uint32_t r1 = sobelKernel(line, width, pixel + 1);
-            uint32_t r2 = sobelKernel(line, width, pixel + 2);
-            uint32_t r3 = sobelKernel(line, width, pixel + 3);
-
-            uint32_t packed =
-                ((r3 > threshold) ? 0xFF000000 : 0) |
-                ((r2 > threshold) ? 0x00FF0000 : 0) |
-                ((r1 > threshold) ? 0x0000FF00 : 0) |
-                ((r0 > threshold) ? 0x000000FF : 0);
-
-            dst[line * (width / 4) + pixel / 4] = packed;
-        }
-    }
-}
-
 // compute sobel on a single line, needs the grayscale of line-1, line and line+1
 static void sobelFilterLine(uint32_t line, uint32_t width, uint32_t threshold) {
 

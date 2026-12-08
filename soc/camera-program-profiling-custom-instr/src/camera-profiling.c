@@ -22,11 +22,16 @@ uint8_t grayscale[PIXEL_AMOUNT];
 volatile uint8_t sobel[PIXEL_AMOUNT];
 
 #define GRAYSCALE_CI "0x40"
+#define SOBEL_CI s
 
 static inline uint32_t rgb565x4_to_gray(uint32_t a, uint32_t b) {
     uint32_t r;
     asm volatile("l.nios_rrr %[r],%[a],%[b]," GRAYSCALE_CI : [r] "=r"(r) : [a] "r"(a), [b] "r"(b));
     return r;
+}
+
+static inline void load_grayscale(uint32_t * pixels1, uint32_t *pixels2) {
+
 }
 
 

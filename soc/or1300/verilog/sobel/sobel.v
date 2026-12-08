@@ -29,10 +29,17 @@ module sobelFilter #(
     reg        sobelStateReg;
     reg [7:0]  pxReg [0:5]; // the two stored pixel columns/rows of the window
 
+    //   bit 31 : reset  -> go back to IDLE
+    //   bit 30 : reload -> load the 6
+    wire resetFlag  = ciValueA[31];
+    wire reloadFlag = ciValueA[30];
+
     // Define events
-    wire resetOP = isMyCi &  ciValueA[31];                                // clean restart of Sobel
-    wire loadOP  = isMyCi & ~ciValueA[31] & (sobelStateReg == IDLE);    // load first pixels
-    wire sobelOP = isMyCi & ~ciValueA[31] & (sobelStateReg == LOADED);  // compute + slide window
+    wire resetOP = isMyCi &  resetFlag;                                   // clean restart of Sobel
+    wire loadOP  = isMyCi & ~resetFlag &
+                   (reloadFlag | (sobelStateReg == IDLE));               // load (or reload) first pixels
+    wire sobelOP = isMyCi & ~resetFlag & ~reloadFlag &
+                   (sobelStateReg == LOADED);                            // compute + slide window
 
 
     wire [7:0] A0 = ciValueA[7:0];

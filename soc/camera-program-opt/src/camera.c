@@ -15,6 +15,10 @@ uint8_t grayscale[PIXEL_AMOUNT];
 volatile uint8_t sobel[PIXEL_AMOUNT];
 
 #define GRAYSCALE_CI "0x40"
+#define SOBEL_CI "0x41"
+
+#define SOBEL_RESET_FLAG (1u << 31)
+#define SOBEL_RELOAD_FLAG (1u << 30)
 
 // custom instruction: converts 4 RGB565 pixels (2 words) into 4 gray bytes
 static inline uint32_t rgb565x4_to_gray(uint32_t a, uint32_t b) {
@@ -22,6 +26,34 @@ static inline uint32_t rgb565x4_to_gray(uint32_t a, uint32_t b) {
     asm volatile("l.nios_rrr %[r],%[a],%[b]," GRAYSCALE_CI : [r] "=r"(r) : [a] "r"(a), [b] "r"(b));
     return r;
 }
+
+// back to IDLE
+static inline void sobel_reset(void) {
+    uint32_t r;
+    asm volatile("l.nios_rrr %[r],%[a],%[b]," SOBEL_CI
+                 : [r] "=r"(r)
+                 : [a] "r"(SOBEL_RESET_FLAG), [b] "r"(0));
+    (void)r;
+}
+
+// load the first two pixels lines
+static inline void sobel_reload(uint32_t pixels_1, uint32_t pixels_2) {
+    uint32_t r;
+    asm volatile("l.nios_rrr %[r],%[a],%[b]," SOBEL_CI
+                 : [r] "=r"(r)
+                 : [a] "r"(SOBEL_RELOAD_FLAG | pixels_1), [b] "r"(pixels_2));
+    (void)r;
+}
+
+// give the next pixel row, slide the window, return the result of the sobel
+static inline uint32_t sobel_ci(uint32_t pixels) {
+    uint32_t r;
+    asm volatile("l.nios_rrr %[r],%[a],%[b]," SOBEL_CI
+                 : [r] "=r"(r)
+                 : [a] "r"(pixels), [b] "r"(0));
+    return r;
+}
+
 
 // compute grayscale filter on a single line
 // iterate 4 by 4 to be 32 bits aligned
@@ -40,62 +72,49 @@ static void grayscaleFilterLine(uint32_t line) {
     }
 }
 
-// always_inline: inlined at every call site, like a macro, but type-checked
-static inline __attribute__((always_inline)) uint32_t sobelKernel(uint32_t line, uint32_t width, uint32_t pixel) {
-    // clang-format off
-    const int32_t gx_array[3][3] = {
-        {-1, 0, 1},
-        {-2, 0, 2},
-        {-1, 0, 1}
-    };
-    const int32_t gy_array[3][3] = {
-        {1, 2, 1},
-        {0, 0, 0},
-        {-1, -2, -1}
-    };
-    // clang-format on
-
-    int32_t valueX = 0;
-    int32_t valueY = 0;
-
-#pragma GCC unroll 3 // fully unroll both 3x3 kernel loops
-    for (int32_t dx = -1; dx < 2; dx++) {
-#pragma GCC unroll 3
-        for (int32_t dy = -1; dy < 2; dy++) {
-            uint32_t index = ((line + ((uint32_t)dy)) * width) + ((uint32_t)dx) + pixel;
-            int32_t gray = (int32_t)(grayscale[index]);
-            valueX += gray * gx_array[dy + 1][dx + 1];
-            valueY += gray * gy_array[dy + 1][dx + 1];
-        }
-    }
-
-    int32_t result = (valueX < 0) ? -valueX : valueX;
-    result += (valueY < 0) ? -valueY : valueY;
-
-    return (uint32_t)result;
+// pack the column x of three lines into a CI operand
+static inline uint32_t pixel_column(const uint8_t* top, const uint8_t* mid, const uint8_t* bot, uint32_t x) {
+    return (uint32_t)top[x] | ((uint32_t)mid[x] << 8) | ((uint32_t)bot[x] << 16);
 }
 
-// compute sobel on a single line, needs the grayscale of line-1, line and line+1
-static void sobelFilterLine(uint32_t line, uint32_t width, uint32_t threshold) {
-    uint32_t* dst = (uint32_t*)sobel;
+// feed the next column into the CI window, returns 0xFF/0x00 for the centre pixel x-1
+#define SOBEL_COL(x) sobel_ci(pixel_column(top, mid, bot, (x)))
 
-    // the first and last pixel of a line have no full 3x3 neighbourhood -> 0
-    for (uint32_t pixel = 0; pixel < width; pixel += 4) {
-        uint32_t r0 = (pixel > 0) ? sobelKernel(line, width, pixel) : 0;
-        uint32_t r1 = sobelKernel(line, width, pixel + 1);
-        uint32_t r2 = sobelKernel(line, width, pixel + 2);
-        uint32_t r3 = (pixel + 4 < width) ? sobelKernel(line, width, pixel + 3) : 0;
+// compute sobel on a single line, needs the grayscale of the previous and next line.
+// The CI keeps two columns; each call adds column x and returns the result of pixel x-1.
+// width must be a multiple of 4 and >= 8. The first and last pixel of a line are 0.
+static void sobelFilterLine(uint32_t line, uint32_t width) {
 
-        // big endian: the leftmost pixel is the most significant byte
-        uint32_t packed =
-            ((r0 > threshold) ? 0xFF000000 : 0) |
-            ((r1 > threshold) ? 0x00FF0000 : 0) |
-            ((r2 > threshold) ? 0x0000FF00 : 0) |
-            ((r3 > threshold) ? 0x000000FF : 0);
+    uint32_t* dst = (uint32_t*)sobel + line * (width / 4);
+    const uint8_t* top = &grayscale[(line - 1) * width];
+    const uint8_t* mid = top + width;
+    const uint8_t* bot = mid + width;
 
-        dst[line * (width / 4) + pixel / 4] = packed;
+    // load columns 0 and 1
+    sobel_reload(pixel_column(top, mid, bot, 0), pixel_column(top, mid, bot, 1));
+
+    // first word: pixels 0..3, pixel 0 has no left neighbour
+    uint32_t r1 = SOBEL_COL(2);
+    uint32_t r2 = SOBEL_COL(3);
+    uint32_t r3 = SOBEL_COL(4);
+    dst[0] = (r1 << 16) | (r2 << 8) | r3;
+
+    // middle pixels
+    for (uint32_t x = 4; x < width - 4; x += 4) {
+        uint32_t r0 = SOBEL_COL(x + 1);
+        r1 = SOBEL_COL(x + 2);
+        r2 = SOBEL_COL(x + 3);
+        r3 = SOBEL_COL(x + 4);
+        dst[x / 4] = (r0 << 24) | (r1 << 16) | (r2 << 8) | r3;
     }
+
+    // last word:  the last pixel has no right neighbour
+    uint32_t r0 = SOBEL_COL(width - 3);
+    r1 = SOBEL_COL(width - 2);
+    r2 = SOBEL_COL(width - 1);
+    dst[width / 4 - 1] = (r0 << 24) | (r1 << 16) | (r2 << 8);
 }
+
 
 static void cache_init(void) {
     icache_enable(0);
@@ -136,6 +155,9 @@ int main() {
     // Display configuration
     vga[0] = swap_u32(camParams.nrOfPixelsPerLine);
 
+    // put the sobel CI in a known state (IDLE)
+    sobel_reset();
+
     while (1) {
         takeSingleImageBlocking((uint32_t)&rgb565[0]);
 
@@ -167,7 +189,7 @@ int main() {
                 grayscaleFilterLine(1);
                 for (uint32_t line = 1; line < HEIGHT - 1; line++) {
                     grayscaleFilterLine(line + 1);
-                    sobelFilterLine(line, camParams.nrOfPixelsPerLine, 128);
+                    sobelFilterLine(line, WIDTH);
                 }
                 // write the last dirty lines back so that the VGA sees them
                 dcache_flush();

@@ -22,7 +22,10 @@ uint8_t grayscale[PIXEL_AMOUNT];
 volatile uint8_t sobel[PIXEL_AMOUNT];
 
 #define GRAYSCALE_CI "0x40"
-#define SOBEL_CI s
+#define SOBEL_CI "0x41"
+
+#define SOBEL_RESET_FLAG  (1u << 31)
+#define SOBEL_RELOAD_FLAG (1u << 30)
 
 static inline uint32_t rgb565x4_to_gray(uint32_t a, uint32_t b) {
     uint32_t r;
@@ -30,8 +33,31 @@ static inline uint32_t rgb565x4_to_gray(uint32_t a, uint32_t b) {
     return r;
 }
 
-static inline void load_grayscale(uint32_t * pixels1, uint32_t *pixels2) {
+// back to IDLE
+static inline void sobel_reset(void) {
+    uint32_t r;
+    asm volatile("l.nios_rrr %[r],%[a],%[b]," SOBEL_CI
+                 : [r] "=r"(r)
+                 : [a] "r"(SOBEL_RESET_FLAG), [b] "r"(0));
+    (void)r;
+}
 
+// load the first two pixels lines
+static inline void sobel_reload(uint32_t pixels1, uint32_t pixels2) {
+    uint32_t r;
+    asm volatile("l.nios_rrr %[r],%[a],%[b]," SOBEL_CI
+                 : [r] "=r"(r)
+                 : [a] "r"(SOBEL_RELOAD_FLAG | pixels1), [b] "r"(pixels2));
+    (void)r;
+}
+
+// give the next pixel row, slide the window, return the result of the sobel
+static inline uint32_t sobel_ci(uint32_t pixels) {
+    uint32_t r;
+    asm volatile("l.nios_rrr %[r],%[a],%[b]," SOBEL_CI
+                 : [r] "=r"(r)
+                 : [a] "r"(pixels), [b] "r"(0));
+    return r;
 }
 
 

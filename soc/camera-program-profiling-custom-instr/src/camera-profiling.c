@@ -14,6 +14,7 @@
 
 #define WIDTH 640
 #define HEIGHT 480
+#define WIDTH_DIV_4 (WIDTH / 4) // 32-bit words per grayscale/sobel line
 #define PIXEL_AMOUNT (WIDTH * HEIGHT)
 #define SAMPLED_IMAGES 15
 #define CPU_FREQ_KHZ 59400 // fixed CPU clock: 59.40 MHz
@@ -75,8 +76,8 @@ static void grayscaleFilterLine(const volatile uint16_t* frame, uint32_t line){
     const uint32_t* restrict src = (const uint32_t*)frame;
     uint32_t* restrict dst = (uint32_t*) grayscale;
     // idx counts 32-bit output words (4 pixels each)
-    const uint32_t start = line * (WIDTH / 4);
-    const uint32_t end = start + (WIDTH / 4);
+    const uint32_t start = line * WIDTH_DIV_4;
+    const uint32_t end = start + WIDTH_DIV_4;
     for(uint32_t idx = start; idx < end; idx++){
 
         // fetch the 4 pixels, no need of swapping as it is done in the CI directly
@@ -97,15 +98,15 @@ static inline uint32_t pixel_column(const uint8_t* top, const uint8_t* mid, cons
 
 // compute sobel on a single line, needs the grayscale of the previous and next line.
 // The CI keeps two columns; each call adds column x and returns the result of pixel x-1.
-// width must be a multiple of 4 and >= 8. The first and last pixel of a line are 0.
-// line_idx is the index of the first pixel of the line (line * width).
-static void sobelFilterLine(uint32_t line_idx, uint32_t width) {
+// WIDTH must be a multiple of 4 and >= 8. The first and last pixel of a line are 0.
+// line_idx is the index of the first pixel of the line (line * WIDTH).
+static void sobelFilterLine(uint32_t line_idx) {
 
     uint32_t* dst = (uint32_t*)sobel +(line_idx >> 2);
 
     const uint8_t* mid = &grayscale[line_idx];
-    const uint8_t* top = mid - width;
-    const uint8_t* bot = mid + width;
+    const uint8_t* top = mid - WIDTH;
+    const uint8_t* bot = mid + WIDTH;
 
     // load columns 0 and 1
     sobel_reload(pixel_column(top, mid, bot, 0), pixel_column(top, mid, bot, 1));
@@ -117,19 +118,19 @@ static void sobelFilterLine(uint32_t line_idx, uint32_t width) {
     dst[0] = (r1 << 16) | (r2 << 8) | r3;
 
     // middle pixels
-    for (uint32_t x = 4; x < width - 4; x += 4) {
+    for (uint32_t x = 4; x < WIDTH - 4; x += 4) {
         uint32_t r0 = SOBEL_COL(x + 1);
         r1 = SOBEL_COL(x + 2);
         r2 = SOBEL_COL(x + 3);
         r3 = SOBEL_COL(x + 4);
-        dst[x / 4] = (r0 << 24) | (r1 << 16) | (r2 << 8) | r3;
+        dst[x >> 2] = (r0 << 24) | (r1 << 16) | (r2 << 8) | r3;
     }
 
     // last word:  the last pixel has no right neighbour
-    uint32_t r0 = SOBEL_COL(width - 3);
-    r1 = SOBEL_COL(width - 2);
-    r2 = SOBEL_COL(width - 1);
-    dst[width / 4 - 1] = (r0 << 24) | (r1 << 16) | (r2 << 8);
+    uint32_t r0 = SOBEL_COL(WIDTH - 3);
+    r1 = SOBEL_COL(WIDTH - 2);
+    r2 = SOBEL_COL(WIDTH - 1);
+    dst[WIDTH_DIV_4 - 1] = (r0 << 24) | (r1 << 16) | (r2 << 8);
 }
 
 
@@ -314,7 +315,7 @@ int main() {
         uint32_t line_idx = WIDTH;
         for (uint32_t line = 1; line < HEIGHT - 1; line++) {
             grayscaleFilterLine(rgb565[idxBuffer], line + 1);
-            sobelFilterLine(line_idx, WIDTH);
+            sobelFilterLine(line_idx);
             line_idx += WIDTH;
         }
         // write the last dirty lines back so that the VGA sees them

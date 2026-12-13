@@ -15,10 +15,15 @@
 #define WIDTH 640
 #define HEIGHT 480
 #define PIXEL_AMOUNT (WIDTH * HEIGHT)
-#define SAMPLED_IMAGES 10
+#define SAMPLED_IMAGES 15
 #define CPU_FREQ_KHZ 59400 // fixed CPU clock: 59.40 MHz
 
-volatile uint16_t rgb565[PIXEL_AMOUNT];
+
+// two buffers: allow image capture to work in parallel of processing
+volatile uint16_t rgb565[2][PIXEL_AMOUNT];
+
+
+
 uint8_t grayscale[PIXEL_AMOUNT];
 volatile uint8_t sobel[PIXEL_AMOUNT];
 
@@ -64,9 +69,10 @@ static inline uint32_t sobel_ci(uint32_t pixels) {
 
 // compute grayscale filter on a single line
 // iterate 4 by 4 to be 32 bits aligned
-static void grayscaleFilterLine(uint32_t line){
+// frame: the RGB565 capture buffer to convert (varies between captures)
+static void grayscaleFilterLine(const volatile uint16_t* frame, uint32_t line){
 
-    const uint32_t* restrict src = (const uint32_t*)rgb565;
+    const uint32_t* restrict src = (const uint32_t*)frame;
     uint32_t* restrict dst = (uint32_t*) grayscale;
     // idx counts 32-bit output words (4 pixels each)
     const uint32_t start = line * (WIDTH / 4);
@@ -154,34 +160,34 @@ static void __attribute__((noreturn)) soft_reset(void) {
 }
 
 // performance counters used for the cache statistics
-#define CNT_INSTR   PERF_COUNTER_0 // executed instructions -> CPI
-#define CNT_DACCESS PERF_COUNTER_1 // cached D$ reads + writes
-#define CNT_DMISS   PERF_COUNTER_2 // D$ misses
-#define CNT_DSTALL  PERF_COUNTER_3 // cycles the pipeline is stalled by the D$
-#define CNT_IMISS   PERF_COUNTER_4 // I$ misses
+// #define CNT_INSTR   PERF_COUNTER_0 // executed instructions -> CPI
+// #define CNT_DACCESS PERF_COUNTER_1 // cached D$ reads + writes
+// #define CNT_DMISS   PERF_COUNTER_2 // D$ misses
+// #define CNT_DSTALL  PERF_COUNTER_3 // cycles the pipeline is stalled by the D$
+// #define CNT_IMISS   PERF_COUNTER_4 // I$ misses
 
 // The masks can only be written while profiling is stopped, so call this
 // once before the first perf_start(). perf_start() resets all counters.
 static void perf_setup_cache_counters(void) {
     perf_stop();
-    perf_set_mask(CNT_INSTR, PERF_EXECUTED_INSTRUCTIONS_MASK);
+    // perf_set_mask(CNT_INSTR, PERF_EXECUTED_INSTRUCTIONS_MASK);
     // a mask with several events counts the cycles where any of them is active;
     // the D$ handles one access per cycle, so this is reads + writes
-    perf_set_mask(CNT_DACCESS, PERF_DCACHE_CACHE_READ_MASK | PERF_DCACHE_CACHE_WRITE_MASK);
-    perf_set_mask(CNT_DMISS, PERF_DCACHE_MISS_MASK);
-    perf_set_mask(CNT_DSTALL, PERF_DCACHE_PIPE_STALL_MASK);
-    perf_set_mask(CNT_IMISS, PERF_ICACHE_MISS_MASK);
+    // perf_set_mask(CNT_DACCESS, PERF_DCACHE_CACHE_READ_MASK | PERF_DCACHE_CACHE_WRITE_MASK);
+    // perf_set_mask(CNT_DMISS, PERF_DCACHE_MISS_MASK);
+    // perf_set_mask(CNT_DSTALL, PERF_DCACHE_PIPE_STALL_MASK);
+    // perf_set_mask(CNT_IMISS, PERF_ICACHE_MISS_MASK);
 }
 
 // Counter for cache stats
 struct stats_counter{
     uint64_t counts;
     uint64_t cycles;
-    uint64_t instr;
-    uint64_t daccess;
-    uint64_t dmiss;
-    uint64_t dstall;
-    uint64_t imiss;
+    // uint64_t instr;
+    // uint64_t daccess;
+    // uint64_t dmiss;
+    // uint64_t dstall;
+    // uint64_t imiss;
 };
 
 /*
@@ -194,56 +200,56 @@ static struct stats_counter cache_opt_stats;
 static void count_stats(struct stats_counter* counter){
     counter->counts++;
     counter->cycles += perf_read_counter(PERF_COUNTER_RUNTIME);
-    counter->instr += perf_read_counter(CNT_INSTR);
-    counter->daccess += perf_read_counter(CNT_DACCESS);
-    counter->dmiss += perf_read_counter(CNT_DMISS);
-    counter->dstall += perf_read_counter(CNT_DSTALL);
-    counter->imiss += perf_read_counter(CNT_IMISS);
+    // counter->instr += perf_read_counter(CNT_INSTR);
+    // counter->daccess += perf_read_counter(CNT_DACCESS);
+    // counter->dmiss += perf_read_counter(CNT_DMISS);
+    // counter->dstall += perf_read_counter(CNT_DSTALL);
+    // counter->imiss += perf_read_counter(CNT_IMISS);
 }
 
 static void count_reset(struct stats_counter* counter){
     counter->counts = 0;
     counter->cycles = 0;
-    counter->instr = 0;
-    counter->daccess = 0;
-    counter->dmiss = 0;
-    counter->dstall = 0;
-    counter->imiss = 0;
+    // counter->instr = 0;
+    // counter->daccess = 0;
+    // counter->dmiss = 0;
+    // counter->dstall = 0;
+    // counter->imiss = 0;
 }
 
 static void perf_print_stats(const char* name, const struct stats_counter* counter) {
 
     // Compute average over total cycles
     uint64_t cycles = counter->cycles / counter->counts;
-    uint64_t instr = counter->instr / counter->counts;
-    uint64_t daccess = counter->daccess / counter->counts;
-    uint64_t dmiss = counter->dmiss / counter->counts;
-    uint64_t dstall = counter->dstall / counter->counts;
-    uint64_t imiss = counter->imiss / counter->counts;
+    // uint64_t instr = counter->instr / counter->counts;
+    // uint64_t daccess = counter->daccess / counter->counts;
+    // uint64_t dmiss = counter->dmiss / counter->counts;
+    // uint64_t dstall = counter->dstall / counter->counts;
+    // uint64_t imiss = counter->imiss / counter->counts;
 
-    uint64_t cpi = instr ? (cycles * 100) / instr : 0;              // x100
-    uint64_t dmiss_rate = daccess ? (dmiss * 10000) / daccess : 0;  // % x100
-    uint64_t dstall_pct = cycles ? (dstall * 10000) / cycles : 0;   // % x100
+    // uint64_t cpi = instr ? (cycles * 100) / instr : 0;              // x100
+    // uint64_t dmiss_rate = daccess ? (dmiss * 10000) / daccess : 0;  // % x100
+    // uint64_t dstall_pct = cycles ? (dstall * 10000) / cycles : 0;   // % x100
     uint64_t cpp = (cycles * 100) / PIXEL_AMOUNT;                   // x100
 
     printf("--- %s ---\n", name);
     printf("  cycles             : %llu\n", cycles);
     printf("  cycles/pixel       : %llu.%02llu\n", cpp / 100, cpp % 100);
-    printf("  instructions       : %llu\n", instr);
-    printf("  CPI                : %llu.%02llu\n", cpi / 100, cpi % 100);
-    printf("  D$ accesses        : %llu\n", daccess);
-    printf("  D$ misses          : %llu\n", dmiss);
-    printf("  D$ miss rate       : %llu.%02llu %%\n", dmiss_rate / 100, dmiss_rate % 100);
-    printf("  D$ stall cycles    : %llu (%llu.%02llu %% of cycles)\n", dstall,
-           dstall_pct / 100, dstall_pct % 100);
-    printf("  I$ misses          : %llu\n", imiss);
+    // printf("  instructions       : %llu\n", instr);
+    // printf("  CPI                : %llu.%02llu\n", cpi / 100, cpi % 100);
+    // printf("  D$ accesses        : %llu\n", daccess);
+    // printf("  D$ misses          : %llu\n", dmiss);
+    // printf("  D$ miss rate       : %llu.%02llu %%\n", dmiss_rate / 100, dmiss_rate % 100);
+    // printf("  D$ stall cycles    : %llu (%llu.%02llu %% of cycles)\n", dstall,
+    //       dstall_pct / 100, dstall_pct % 100);
+    // printf("  I$ misses          : %llu\n", imiss);
     const uint32_t freq_khz = CPU_FREQ_KHZ;
     uint64_t us = (cycles * 1000) / freq_khz;
     printf("  CPU frequency      : %lu kHz\n", (unsigned long)freq_khz);
     printf("  execution time     : %llu.%03llu ms\n", us / 1000, us % 1000);
     // processed images per second: freq_khz * 1000 / cycles, x100 for two decimals
-    uint64_t fps = cycles ? ((uint64_t)freq_khz * 100000) / cycles : 0;
-    printf("  images/second      : %llu.%02llu\n", fps / 100, fps % 100);
+    // uint64_t fps = cycles ? ((uint64_t)freq_khz * 100000) / cycles : 0;
+    // printf("  images/second      : %llu.%02llu\n", fps / 100, fps % 100);
 }
 
 int main() {
@@ -272,17 +278,26 @@ int main() {
     // Display configuration
     vga[0] = swap_u32(camParams.nrOfPixelsPerLine);
 
-    perf_init();
+    //perf_init();
     perf_setup_cache_counters();
     sobel_reset();
 
     count_reset(&cache_opt_stats);
 
+    // start filling the first buffer before entering the loop
+    takeSingleImageNonBlocking((uint32_t)&rgb565[0][0]);
+
     for(int i = 0; i < SAMPLED_IMAGES; i++){
 
+        // buffer captured during the previous iteration, processed in this one
+        const uint32_t idxBuffer = i & 1;
+
         perf_start();
-        // capture the camera image
-        takeSingleImageBlocking((uint32_t)&rgb565[0]);
+        // wait until the camera has finished writing the current buffer
+        waitForNextImage();
+
+        // let the camera fill the other buffer while this one is processed
+        takeSingleImageNonBlocking((uint32_t)&rgb565[idxBuffer ^ 1][0]);
 
         vga[1] = swap_u32(camParams.nrOfLinesPerImage);
         vga[2] = swap_u32(2);
@@ -292,10 +307,10 @@ int main() {
         dcache_flush();
 
 
-        grayscaleFilterLine(0);
-        grayscaleFilterLine(1);
+        grayscaleFilterLine(rgb565[idxBuffer], 0);
+        grayscaleFilterLine(rgb565[idxBuffer], 1);
         for (uint32_t line = 1; line < HEIGHT - 1; line++) {
-            grayscaleFilterLine(line + 1);
+            grayscaleFilterLine(rgb565[idxBuffer], line + 1);
             sobelFilterLine(line, WIDTH);
         }
         // write the last dirty lines back so that the VGA sees them

@@ -1,5 +1,5 @@
 
-module sobelFilter #(
+module grayscaleSobelFilter #(
     parameter [7:0] customInstructionId = 8'd0,
     parameter [31:0] threshold = 32'd0
 )
@@ -22,32 +22,76 @@ module sobelFilter #(
     wire isMyCi = (ciN == customInstructionId)
                   ? ciStart & ciCke : 1'b0;
 
-    // Enumerate all sm states
-    localparam [0:0] IDLE   = 1'b0;
-    localparam [0:0] LOADED = 1'b1;
 
-    reg        sobelStateReg;
-    reg [7:0]  pxReg [0:5]; // the two stored pixel columns/rows of the window
+    wire [15:0] pixels [0:2]; // the 3 input pixels
+    wire [7:0] grayscale [0:2]; // the 3 grayscale pixels from input
+
+
+/*
+*   GRAYSCALE FROM INPUT
+*/
+
+    // get pixels from input, swap them properly
+    assign pixels[0] = {ciValueA[7:0],   ciValueA[15:8]};
+    assign pixels[1] = {ciValueB[23:16], ciValueB[31:24]};
+    assign pixels[2] = {ciValueB[7:0],   ciValueB[15:8]};
+
+    // 3 parallel grayscale compute units
+    genvar i;
+
+    generate
+        for (i = 0; i < 3; i = i + 1) begin : grayscale_gen
+
+            wire [4:0] R = pixels[i][15:11];
+            wire [5:0] G = pixels[i][10:5];
+            wire [4:0] B = pixels[i][4:0];
+
+            wire [15:0] red_term =
+                (R << 9) - (R << 6) - (R << 4);
+
+            wire [15:0] green_term =
+                (G << 10) - (G << 8)
+                - (G << 5) - (G << 2);
+
+            wire [15:0] blue_term =
+                (B << 7) + (B << 4) + (B << 3);
+
+            wire [15:0] grayscale_sum =
+                red_term + green_term + blue_term;
+
+            assign grayscale[i] = grayscale_sum[15:8];
+        end
+    endgenerate
+
+
+/*
+*  STATE MACHINE
+*/
+
+    // Enumerate all sm states
+        // Enumerate all sm states
+    localparam [1:0] IDLE       = 2'd0;
+    localparam [1:0] LOADING    = 2'd1;
+    localparam [1:0] LOADED     = 2'd2;
+
+    reg[1:0]        sobelStateReg;
+
+    reg [7:0]  pxReg [0:5]; // the two stored pixel columns/rows of the window (6 pixels)
 
     //   bit 31 : reset  -> go back to IDLE
     //   bit 30 : reload -> load the 6
     wire resetFlag  = ciValueA[31];
-    wire reloadFlag = ciValueA[30];
+    wire loadFlag = ciValueA[30];
 
     // Define events
     wire resetOP = isMyCi &  resetFlag;                                   // clean restart of Sobel
     wire loadOP  = isMyCi & ~resetFlag &
-                   (reloadFlag | (sobelStateReg == IDLE));               // load (or reload) first pixels
-    wire sobelOP = isMyCi & ~resetFlag & ~reloadFlag &
+                   ((loadFlag & sobelStateReg == IDLE) | (loadFlag & sobelStateReg == LOADED));               // load (or reload) first pixels
+    wire loadDoneOP  = isMyCi & ~resetFlag &
+                   (loadFlag & sobelStateReg == LOADING);               // load (or reload) first pixels
+    wire sobelOP = isMyCi & ~resetFlag & ~loadFlag &
                    (sobelStateReg == LOADED);                            // compute + slide window
 
-
-    wire [7:0] A0 = ciValueA[7:0];
-    wire [7:0] A1 = ciValueA[15:8];
-    wire [7:0] A2 = ciValueA[23:16];
-    wire [7:0] B0 = ciValueB[7:0];
-    wire [7:0] B1 = ciValueB[15:8];
-    wire [7:0] B2 = ciValueB[23:16];
 
     // State register
     always @(posedge clock, posedge reset)
@@ -57,6 +101,8 @@ module sobelFilter #(
         else if (resetOP)
             sobelStateReg <= IDLE;
         else if (loadOP)
+            sobelStateReg <= LOADING;
+        else if (loadDoneOP)
             sobelStateReg <= LOADED;
     end
 
@@ -65,13 +111,17 @@ module sobelFilter #(
     begin
         if (loadOP)
             begin
-                // load 6 pixels values from A and B inputs
-                pxReg[0] <= A0;
-                pxReg[1] <= A1;
-                pxReg[2] <= A2;
-                pxReg[3] <= B0;
-                pxReg[4] <= B1;
-                pxReg[5] <= B2;
+                // load 3 first pixels into registers
+                pxReg[0] <= grayscale[0];
+                pxReg[1] <= grayscale[1];
+                pxReg[2] <= grayscale[2];
+            end
+        if (loadDoneOP)
+            begin
+                // load 3 Next pixels
+                pxReg[3] <= grayscale[0];
+                pxReg[4] <= grayscale[1];
+                pxReg[5] <= grayscale[2];
             end
         else if (sobelOP)
             begin
@@ -79,20 +129,24 @@ module sobelFilter #(
                 pxReg[0] <= pxReg [3];
                 pxReg[1] <= pxReg [4];
                 pxReg[2] <= pxReg [5];
-                pxReg[3] <= A0;
-                pxReg[4] <= A1;
-                pxReg[5] <= A2;
+                pxReg[3] <= grayscale[0];
+                pxReg[4] <= grayscale[1];
+                pxReg[5] <= grayscale[2];
             end
     end
 
 
+
+/*
+* SOBEL COMPUTE
+*/
 
     /*
     Sobel filter calculation: pixels are organised like this:
 
     0  1  2
     3  4  5
-    A0 A1 A2
+  In0 In1 In2
 
     Kernel X:
 
@@ -111,14 +165,19 @@ module sobelFilter #(
     reg signed [31:0] sobelResult, Gx, Gy, AbsGx,AbsGy;
 
     always @(*) begin
-        Gx    = -pxReg[0] + pxReg[2] - (pxReg[3]<<1) + (pxReg[5]<<1) - A0 + A2;
-        Gy    =  pxReg[0] + (pxReg[1]<<1) + pxReg[2] - A0 - (A1<<1) - A2;
+        Gx    = -pxReg[0] + pxReg[2] - (pxReg[3]<<1) + (pxReg[5]<<1) - grayscale[0] + grayscale[2];
+        Gy    =  pxReg[0] + (pxReg[1]<<1) + pxReg[2] - grayscale[0] - (grayscale[1]<<1) - grayscale[2];
         AbsGx = (Gx < 0) ? -Gx : Gx;
         AbsGy = (Gy < 0) ? -Gy : Gy;
         sobelResult = 32'd0;
         if (sobelOP)
             sobelResult = ((AbsGx+AbsGy) > threshold)? 32'hFF : 0;
     end
+
+
+/*
+* RESULT OUTPUT
+*/
 
     // single cycle CI here
     assign ciDone   = isMyCi;

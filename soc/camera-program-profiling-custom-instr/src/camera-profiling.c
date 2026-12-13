@@ -223,9 +223,11 @@ static void perf_print_stats(const char* name, const struct stats_counter* count
     uint64_t cpi = instr ? (cycles * 100) / instr : 0;              // x100
     uint64_t dmiss_rate = daccess ? (dmiss * 10000) / daccess : 0;  // % x100
     uint64_t dstall_pct = cycles ? (dstall * 10000) / cycles : 0;   // % x100
+    uint64_t cpp = (cycles * 100) / PIXEL_AMOUNT;                   // x100
 
     printf("--- %s ---\n", name);
     printf("  cycles             : %llu\n", cycles);
+    printf("  cycles/pixel       : %llu.%02llu\n", cpp / 100, cpp % 100);
     printf("  instructions       : %llu\n", instr);
     printf("  CPI                : %llu.%02llu\n", cpi / 100, cpi % 100);
     printf("  D$ accesses        : %llu\n", daccess);
@@ -236,18 +238,6 @@ static void perf_print_stats(const char* name, const struct stats_counter* count
     printf("  I$ misses          : %llu\n", imiss);
     perf_time_t t = perf_cycles_to_time(cycles);
     printf("%-32s : %02u:%02u:%02u.%03u\n", "execution time", t.h, t.m, t.s, t.ms);
-}
-
-// Average cycles per pixel of the complete processing (grayscale + sobel)
-static void print_cycles_per_pixel(void) {
-    uint64_t cycles = cache_opt_stats.cycles / cache_opt_stats.counts;
-    uint64_t cpp = (cycles * 100) / (PIXEL_AMOUNT); // x100
-
-    printf("--- Total (grayscale + sobel) ---\n");
-    printf("  cycles             : %llu\n", cycles);
-    printf("  cycles/pixel       : %llu.%02llu\n", cpp / 100, cpp % 100);
-    perf_time_t t = perf_cycles_to_time(cycles);
-    printf("%-32s : %02u:%02u:%02u.%03u\n", "total execution time", t.h, t.m, t.s, t.ms);
 }
 
 int main() {
@@ -284,6 +274,7 @@ int main() {
 
     for(int i = 0; i < SAMPLED_IMAGES; i++){
 
+        perf_start();
         // capture the camera image
         takeSingleImageBlocking((uint32_t)&rgb565[0]);
 
@@ -294,7 +285,7 @@ int main() {
         // the D$ does not snoop the camera: drop stale data of the previous image
         dcache_flush();
 
-        perf_start();
+
         grayscaleFilterLine(0);
         grayscaleFilterLine(1);
         for (uint32_t line = 1; line < HEIGHT - 1; line++) {
@@ -308,7 +299,6 @@ int main() {
         count_stats(&cache_opt_stats);
     }
     perf_print_stats("Optimised cache perf", &cache_opt_stats);
-    print_cycles_per_pixel();
     //soft_reset();
     return 0;
 }

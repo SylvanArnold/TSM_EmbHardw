@@ -16,6 +16,7 @@
 #define HEIGHT 480
 #define PIXEL_AMOUNT (WIDTH * HEIGHT)
 #define SAMPLED_IMAGES 10
+#define CPU_FREQ_KHZ 59400 // fixed CPU clock: 59.40 MHz
 
 volatile uint16_t rgb565[PIXEL_AMOUNT];
 uint8_t grayscale[PIXEL_AMOUNT];
@@ -236,8 +237,13 @@ static void perf_print_stats(const char* name, const struct stats_counter* count
     printf("  D$ stall cycles    : %llu (%llu.%02llu %% of cycles)\n", dstall,
            dstall_pct / 100, dstall_pct % 100);
     printf("  I$ misses          : %llu\n", imiss);
-    perf_time_t t = perf_cycles_to_time(cycles);
-    printf("%-32s : %02u:%02u:%02u.%03u\n", "execution time", t.h, t.m, t.s, t.ms);
+    const uint32_t freq_khz = CPU_FREQ_KHZ;
+    uint64_t us = (cycles * 1000) / freq_khz;
+    printf("  CPU frequency      : %lu kHz\n", (unsigned long)freq_khz);
+    printf("  execution time     : %llu.%03llu ms\n", us / 1000, us % 1000);
+    // processed images per second: freq_khz * 1000 / cycles, x100 for two decimals
+    uint64_t fps = cycles ? ((uint64_t)freq_khz * 100000) / cycles : 0;
+    printf("  images/second      : %llu.%02llu\n", fps / 100, fps % 100);
 }
 
 int main() {
@@ -298,7 +304,7 @@ int main() {
         delay_blocking_usec(1);
         count_stats(&cache_opt_stats);
     }
-    perf_print_stats("Optimised cache perf", &cache_opt_stats);
+    perf_print_stats("Total pipeline perf (Capture,grayscale,sobel)", &cache_opt_stats);
     //soft_reset();
     return 0;
 }

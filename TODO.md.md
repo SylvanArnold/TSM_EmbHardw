@@ -1,3 +1,8 @@
+## For presentation
+
+- How to get the worst path computation for a given block?
+
+
 ## doc
 
 - publish lab notes + summary of the results and steps

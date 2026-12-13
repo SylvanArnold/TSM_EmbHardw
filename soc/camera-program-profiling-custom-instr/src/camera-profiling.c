@@ -98,11 +98,13 @@ static inline uint32_t pixel_column(const uint8_t* top, const uint8_t* mid, cons
 // compute sobel on a single line, needs the grayscale of the previous and next line.
 // The CI keeps two columns; each call adds column x and returns the result of pixel x-1.
 // width must be a multiple of 4 and >= 8. The first and last pixel of a line are 0.
-static void sobelFilterLine(uint32_t line, uint32_t width) {
+// line_idx is the index of the first pixel of the line (line * width).
+static void sobelFilterLine(uint32_t line_idx, uint32_t width) {
 
-    uint32_t* dst = (uint32_t*)sobel + line * (width / 4);
-    const uint8_t* top = &grayscale[(line - 1) * width];
-    const uint8_t* mid = top + width;
+    uint32_t* dst = (uint32_t*)sobel +(line_idx >> 2);
+
+    const uint8_t* mid = &grayscale[line_idx];
+    const uint8_t* top = mid - width;
     const uint8_t* bot = mid + width;
 
     // load columns 0 and 1
@@ -309,9 +311,11 @@ int main() {
 
         grayscaleFilterLine(rgb565[idxBuffer], 0);
         grayscaleFilterLine(rgb565[idxBuffer], 1);
+        uint32_t line_idx = WIDTH;
         for (uint32_t line = 1; line < HEIGHT - 1; line++) {
             grayscaleFilterLine(rgb565[idxBuffer], line + 1);
-            sobelFilterLine(line, WIDTH);
+            sobelFilterLine(line_idx, WIDTH);
+            line_idx += WIDTH;
         }
         // write the last dirty lines back so that the VGA sees them
         dcache_flush();

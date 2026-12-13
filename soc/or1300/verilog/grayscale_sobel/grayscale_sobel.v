@@ -173,17 +173,28 @@ module grayscaleSobelFilter #(
 
     */
 
-    reg signed [31:0] sobelResult, Gx, Gy, AbsGx,AbsGy;
+    /*
+    Bit widths sized to the real ranges (8-bit pixels) to keep the carry chains short to reduce worth path length:
+      positive / negative half of each kernel : max 4*255 = 1020 -> 10 bits unsigned
+      Gx, Gy                                  : +-1020           -> 11 bits signed
+      |Gx|, |Gy|                              : max 1020         -> 10 bits unsigned
+      |Gx| + |Gy|                             : max 2040         -> 11 bits unsigned
+    */
 
-    always @(*) begin
-        Gx    = -pxReg[0] + pxReg[2] - (pxReg[3]<<1) + (pxReg[5]<<1) - pxReg[6] + pxReg[8];
-        Gy    =  pxReg[0] + (pxReg[1]<<1) + pxReg[2] - pxReg[6] - (pxReg[7]<<1) - pxReg[8];
-        AbsGx = (Gx < 0) ? -Gx : Gx;
-        AbsGy = (Gy < 0) ? -Gy : Gy;
-        sobelResult = 32'd0;
-        if (sobelOP)
-            sobelResult = ((AbsGx+AbsGy) > threshold)? 32'hFF : 0;
-    end
+    // positive and negative halves of both kernels
+    wire [9:0] gxPos = pxReg[2] + (pxReg[5]<<1) + pxReg[8];
+    wire [9:0] gxNeg = pxReg[0] + (pxReg[3]<<1) + pxReg[6];
+    wire [9:0] gyPos = pxReg[0] + (pxReg[1]<<1) + pxReg[2];
+    wire [9:0] gyNeg = pxReg[6] + (pxReg[7]<<1) + pxReg[8];
+
+    wire signed [10:0] Gx = $signed({1'b0, gxPos}) - $signed({1'b0, gxNeg});
+    wire signed [10:0] Gy = $signed({1'b0, gyPos}) - $signed({1'b0, gyNeg});
+
+    wire [9:0]  AbsGx = Gx[10] ? -Gx : Gx;
+    wire [9:0]  AbsGy = Gy[10] ? -Gy : Gy;
+    wire [10:0] magnitude = AbsGx + AbsGy;
+
+    wire [31:0] sobelResult = (sobelOP && (magnitude > threshold)) ? 32'hFF : 32'd0;
 
 
 /*

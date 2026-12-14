@@ -8,6 +8,7 @@
 #include <perf.h>
 
 #include <cache.h>
+#include <dma.h>
 #include <platform.h>
 #include <spr.h>
 #include <uart.h>
@@ -21,9 +22,111 @@
 
 
 // two buffers: allow image capture to work in parallel of processing
-volatile uint16_t rgb565[2][PIXEL_AMOUNT];
+volatile uint16_t rgb565[2][PIXEL_AMOUNT] __attribute__((aligned(4)));
 
-volatile uint8_t sobel[PIXEL_AMOUNT];
+volatile uint8_t sobel[PIXEL_AMOUNT] __attribute__((aligned(4)));
+
+/*
+ * Scratchpad (SPM) + DMA
+ *
+ * The SPM is 8 KB at 0xC0000000, never cached, 1 cycle per access.
+ * The DMA copies whole 32-bit words between SDRAM and the SPM, one transfer at a time.
+ *
+ * SPM layout:
+ *   0x0000 .. 0x13FF : 4 input line slots of 1280 B (RGB565), line y lives in slot y & 3
+ *                      3 slots hold the lines being processed, the DMA fills the 4th one
+ *   0x1400 .. 0x18FF : 2 output lines of 640 B (sobel), line y is written to buffer y & 1
+ *                      the CPU fills one while the DMA copies the other back to SDRAM
+ */
+#define SPM_BASE        0xC0000000u
+#define IN_LINE_WORDS   (WIDTH / 2)   // 320 words: 2 RGB565 pixels per word
+#define OUT_LINE_WORDS  (WIDTH / 4)   // 160 words: 4 sobel pixels per word
+#define SPM_IN(slot)    (SPM_BASE + (slot) * IN_LINE_WORDS * 4)
+#define SPM_OUT(buf)    (SPM_BASE + 4 * IN_LINE_WORDS * 4 + (buf) * OUT_LINE_WORDS * 4)
+
+// words per bus burst: longer bursts mean less overhead, but they hold the bus
+// longer for the camera and the VGA, which share the SDRAM
+#define DMA_BURST_WORDS 64
+
+#define DMA_STATUS_ERRORS (DMA_ERROR_BIT | DMA_MEM_ALLIGN_ERROR_BIT | DMA_SPM_ALLIGN_ERROR_BIT | \
+                           DMA_SPM_OUT_OF_RANGE_ERROR_BIT)
+
+static volatile uint32_t* const dma = (volatile uint32_t*)DMA_BASE_ADDRESS;
+
+// number of status reads that found the DMA still busy: tells how long the CPU waits for the DMA
+static uint32_t dma_wait_polls;
+
+// keep the compiler from moving SPM accesses across the DMA control accesses
+#define COMPILER_BARRIER() asm volatile("" ::: "memory")
+
+// debug: where the DMA was last waited for, printed if a wait never ends
+#define DMA_TIMEOUT_POLLS 2000000u
+static const char* dma_stage = "init";
+static uint32_t dma_stage_line;
+
+static void __attribute__((noinline, noreturn)) dma_timeout(void) {
+    printf("DMA TIMEOUT in stage '%s', line %lu\n", dma_stage, (unsigned long)dma_stage_line);
+    printf("  mem addr  : 0x%08lx\n", (unsigned long)dma[MEMORY_ADDRESS_ID]);
+    printf("  spm addr  : 0x%08lx\n", (unsigned long)dma[SPM_ADDRESS_ID]);
+    printf("  words     : %lu\n", (unsigned long)dma[TRANSFER_SIZE_ID]);
+    printf("  status    : 0x%02lx\n", (unsigned long)dma[START_STATUS_ID]);
+    while (1)
+        ;
+}
+
+static inline void dma_wait(void) {
+    COMPILER_BARRIER();
+    uint32_t n = 0;
+    while (dma[START_STATUS_ID] & DMA_BUSY_BIT) {
+        if (++n == DMA_TIMEOUT_POLLS)
+            dma_timeout();
+    }
+    dma_wait_polls += n;
+    COMPILER_BARRIER();
+}
+
+// the DMA refuses register writes while busy (bus error), so wait first
+static inline void dma_start(uint32_t mem, uint32_t spm, uint32_t words, uint32_t direction) {
+    dma_wait();
+    dma[MEMORY_ADDRESS_ID] = mem;
+    dma[SPM_ADDRESS_ID] = spm;
+    dma[TRANSFER_SIZE_ID] = words;
+    dma[START_STATUS_ID] = direction;
+    COMPILER_BARRIER();
+}
+
+// bits 9:8 = 0: set the burst size (in words - 1)
+static void dma_set_burst(uint32_t words) {
+    dma_wait();
+    dma[START_STATUS_ID] = (words - 1) & 0xFF;
+}
+
+// line y of the frame -> its input slot
+static inline void dma_fetch_line(const volatile uint16_t* frame, uint32_t y) {
+    dma_start((uint32_t)(frame + y * WIDTH), SPM_IN(y & 3), IN_LINE_WORDS, DMA_FROM_MEM_TO_SPM);
+}
+
+// output buffer of line y -> sobel line y
+static inline void dma_store_line(uint32_t y) {
+    dma_start((uint32_t)(sobel + y * WIDTH), SPM_OUT(y & 1), OUT_LINE_WORDS, DMA_FROM_SPM_TO_MEM);
+}
+
+// the DMA registers are read straight from the bus: check that what we write is what we read
+static void dma_selftest(void) {
+    dma_wait();
+    dma[MEMORY_ADDRESS_ID] = 0x12345678;
+    uint32_t r = dma[MEMORY_ADDRESS_ID];
+    if (r == 0x12345678)
+        printf("DMA register check OK\n");
+    else
+        printf("DMA register check FAILED: wrote 0x12345678, read 0x%08lx (byte order?)\n", (unsigned long)r);
+}
+
+static void dma_check_status(const char* where) {
+    uint32_t s = dma[START_STATUS_ID];
+    if (s & DMA_STATUS_ERRORS)
+        printf("DMA error after %s: status 0x%02lx\n", where, (unsigned long)s);
+}
 
 // single CI: grayscale + sobel (grayscaleSobelFilter, id 66)
 #define GRAYSCALE_SOBEL_CI "0x42"
@@ -58,48 +161,92 @@ static inline uint32_t sobel_ci(uint32_t a, uint32_t b) {
     return r;
 }
 
-// feed the column x of three RGB565 lines into the CI
-//   A[15:0] = top pixel, B[31:16] = middle pixel, B[15:0] = bottom pixel
-static inline uint32_t sobel_col(const uint16_t* top, const uint16_t* mid, const uint16_t* bot, uint32_t x) {
-    return sobel_ci(top[x], ((uint32_t)mid[x] << 16) | bot[x]);
+/*
+ * One SPM word holds two RGB565 pixels (big endian): pixel x in [31:16], pixel x+1 in [15:0].
+ * The CI wants A[15:0] = top pixel, B[31:16] = middle pixel, B[15:0] = bottom pixel.
+ * A[31:30] are the reset/load flags, so the top pixel must be masked to 16 bits.
+ */
+#define COL_HI(t, m, b) sobel_ci((t) >> 16, ((m) & 0xFFFF0000u) | ((b) >> 16))
+#define COL_LO(t, m, b) sobel_ci((t) & 0xFFFFu, ((m) << 16) | ((b) & 0xFFFFu))
+
+// output words k0 .. k1-1 of a line (pixels 4k .. 4k+3, fed with columns 4k+1 .. 4k+4).
+// On entry t/m/b hold input word 2*k0 (its low half is column 4k0+1), on exit word 2*k1.
+static inline void sobel_words(const uint32_t* T, const uint32_t* M, const uint32_t* B, uint32_t* out,
+                               uint32_t k0, uint32_t k1, uint32_t* t, uint32_t* m, uint32_t* b) {
+    uint32_t tc = *t, mc = *m, bc = *b;
+    for (uint32_t k = k0; k < k1; k++) {
+        uint32_t r0 = COL_LO(tc, mc, bc);                // column 4k+1 -> pixel 4k
+        uint32_t t1 = T[2 * k + 1], m1 = M[2 * k + 1], b1 = B[2 * k + 1];
+        uint32_t r1 = COL_HI(t1, m1, b1);                // column 4k+2 -> pixel 4k+1
+        uint32_t r2 = COL_LO(t1, m1, b1);                // column 4k+3 -> pixel 4k+2
+        tc = T[2 * k + 2]; mc = M[2 * k + 2]; bc = B[2 * k + 2];
+        uint32_t r3 = COL_HI(tc, mc, bc);                // column 4k+4 -> pixel 4k+3
+        out[k] = (r0 << 24) | (r1 << 16) | (r2 << 8) | r3;
+    }
+    *t = tc; *m = mc; *b = bc;
 }
 
-// compute grayscale + sobel on a single line, straight from the RGB565 frame.
-// The CI keeps two columns; each call adds column x and returns the result of pixel x-1.
-// WIDTH must be a multiple of 4 and >= 8. The first and last pixel of a line are 0.
-// frame: the RGB565 capture buffer, line: 1 .. HEIGHT-2
-static void sobelFilterLine(const volatile uint16_t* frame, uint32_t line) {
-
-    uint32_t* dst = (uint32_t*)sobel + line * WIDTH_DIV_4;
-
-    const uint16_t* mid = (const uint16_t*)frame + line * WIDTH;
-    const uint16_t* top = mid - WIDTH;
-    const uint16_t* bot = mid + WIDTH;
-
-    // load columns 0 and 1
-    sobel_load(top[0], ((uint32_t)mid[0] << 16) | bot[0]);
-    sobel_load(top[1], ((uint32_t)mid[1] << 16) | bot[1]);
+// grayscale + sobel of one line, entirely from/to the SPM.
+// T/M/B: the lines above, at and below, out: the output buffer.
+// store_line >= 0: line whose output is sent to SDRAM halfway through, so that this
+// transfer does not delay the next fetch (the DMA has only one channel).
+// The first and last pixel of a line are 0.
+static void sobelFilterLineSpm(const uint32_t* T, const uint32_t* M, const uint32_t* B, uint32_t* out,
+                               int32_t store_line) {
+    uint32_t t = T[0], m = M[0], b = B[0];
+    sobel_load(t >> 16, (m & 0xFFFF0000u) | (b >> 16));   // column 0
+    sobel_load(t & 0xFFFFu, (m << 16) | (b & 0xFFFFu));   // column 1
 
     // first word: pixels 0..3, pixel 0 has no left neighbour
-    uint32_t r1 = sobel_col(top, mid, bot, 2);
-    uint32_t r2 = sobel_col(top, mid, bot, 3);
-    uint32_t r3 = sobel_col(top, mid, bot, 4);
-    dst[0] = (r1 << 16) | (r2 << 8) | r3;
+    t = T[1]; m = M[1]; b = B[1];
+    uint32_t r1 = COL_HI(t, m, b);                        // column 2 -> pixel 1
+    uint32_t r2 = COL_LO(t, m, b);                        // column 3 -> pixel 2
+    t = T[2]; m = M[2]; b = B[2];
+    uint32_t r3 = COL_HI(t, m, b);                        // column 4 -> pixel 3
+    out[0] = (r1 << 16) | (r2 << 8) | r3;
 
-    // middle pixels
-    for (uint32_t x = 4; x < WIDTH - 4; x += 4) {
-        uint32_t r0 = sobel_col(top, mid, bot, x + 1);
-        r1 = sobel_col(top, mid, bot, x + 2);
-        r2 = sobel_col(top, mid, bot, x + 3);
-        r3 = sobel_col(top, mid, bot, x + 4);
-        dst[x >> 2] = (r0 << 24) | (r1 << 16) | (r2 << 8) | r3;
+    // middle words, split in two halves around the output transfer
+    sobel_words(T, M, B, out, 1, OUT_LINE_WORDS / 2, &t, &m, &b);
+    if (store_line >= 0)
+        dma_store_line((uint32_t)store_line);
+    sobel_words(T, M, B, out, OUT_LINE_WORDS / 2, OUT_LINE_WORDS - 1, &t, &m, &b);
+
+    // last word: t/m/b hold input word 318, the last pixel has no right neighbour
+    uint32_t r0 = COL_LO(t, m, b);                        // column 637 -> pixel 636
+    t = T[IN_LINE_WORDS - 1]; m = M[IN_LINE_WORDS - 1]; b = B[IN_LINE_WORDS - 1];
+    r1 = COL_HI(t, m, b);                                 // column 638 -> pixel 637
+    r2 = COL_LO(t, m, b);                                 // column 639 -> pixel 638
+    out[OUT_LINE_WORDS - 1] = (r0 << 24) | (r1 << 16) | (r2 << 8);
+}
+
+/*
+ * Sobel of a whole frame.
+ * Iteration y: wait for the DMA (lines y-1, y, y+1 are in the SPM), start fetching line y+2
+ * into the slot of line y-2, process line y, and halfway through send line y-1 to SDRAM.
+ * The DMA reads/writes the SDRAM directly, so no cache flush is needed.
+ */
+static void sobelFilterFrame(const volatile uint16_t* frame) {
+    // lines 0, 1, 2 are contiguous in SDRAM and go to slots 0, 1, 2: one transfer
+    dma_stage = "prologue fetch";
+    dma_stage_line = 0;
+    dma_start((uint32_t)frame, SPM_IN(0), 3 * IN_LINE_WORDS, DMA_FROM_MEM_TO_SPM);
+
+    for (uint32_t y = 1; y < HEIGHT - 1; y++) {
+        dma_stage = "line loop";
+        dma_stage_line = y;
+        dma_wait();
+        if (y + 2 < HEIGHT)
+            dma_fetch_line(frame, y + 2);
+
+        sobelFilterLineSpm((const uint32_t*)SPM_IN((y - 1) & 3),
+                           (const uint32_t*)SPM_IN(y & 3),
+                           (const uint32_t*)SPM_IN((y + 1) & 3),
+                           (uint32_t*)SPM_OUT(y & 1),
+                           (y > 1) ? (int32_t)(y - 1) : -1);
     }
-
-    // last word: the last pixel has no right neighbour
-    uint32_t r0 = sobel_col(top, mid, bot, WIDTH - 3);
-    r1 = sobel_col(top, mid, bot, WIDTH - 2);
-    r2 = sobel_col(top, mid, bot, WIDTH - 1);
-    dst[WIDTH_DIV_4 - 1] = (r0 << 24) | (r1 << 16) | (r2 << 8);
+    dma_stage = "last store";
+    dma_store_line(HEIGHT - 2);
+    dma_wait();
 }
 
 void cache_init(){
@@ -159,13 +306,10 @@ struct stats_counter{
     uint64_t dmiss;
     uint64_t dstall;
     uint64_t imiss;
+    uint64_t dma_polls;
 };
 
-/*
-static struct stats_counter grayscale_stats;
-static struct stats_counter sobel_stats;
-*/
-static struct stats_counter cache_opt_stats;
+static struct stats_counter spm_dma_stats;
 
 
 static void count_stats(struct stats_counter* counter){
@@ -176,6 +320,7 @@ static void count_stats(struct stats_counter* counter){
     counter->dmiss += perf_read_counter(CNT_DMISS);
     counter->dstall += perf_read_counter(CNT_DSTALL);
     counter->imiss += perf_read_counter(CNT_IMISS);
+    counter->dma_polls += dma_wait_polls;
 }
 
 static void count_reset(struct stats_counter* counter){
@@ -186,6 +331,7 @@ static void count_reset(struct stats_counter* counter){
     counter->dmiss = 0;
     counter->dstall = 0;
     counter->imiss = 0;
+    counter->dma_polls = 0;
 }
 
 static void perf_print_stats(const char* name, const struct stats_counter* counter) {
@@ -197,6 +343,7 @@ static void perf_print_stats(const char* name, const struct stats_counter* count
     uint64_t dmiss = counter->dmiss / counter->counts;
     uint64_t dstall = counter->dstall / counter->counts;
     uint64_t imiss = counter->imiss / counter->counts;
+    uint64_t dma_polls = counter->dma_polls / counter->counts;
 
     uint64_t cpi = instr ? (cycles * 100) / instr : 0;              // x100
     uint64_t dmiss_rate = daccess ? (dmiss * 10000) / daccess : 0;  // % x100
@@ -214,6 +361,7 @@ static void perf_print_stats(const char* name, const struct stats_counter* count
     printf("  D$ stall cycles    : %llu (%llu.%02llu %% of cycles)\n", dstall,
           dstall_pct / 100, dstall_pct % 100);
     printf("  I$ misses          : %llu\n", imiss);
+    printf("  DMA busy polls     : %llu (status reads while waiting for the DMA)\n", dma_polls);
     const uint32_t freq_khz = CPU_FREQ_KHZ;
     uint64_t us = (cycles * 1000) / freq_khz;
     printf("  CPU frequency      : %lu kHz\n", (unsigned long)freq_khz);
@@ -225,10 +373,11 @@ static void perf_print_stats(const char* name, const struct stats_counter* count
 
 int main() {
 
-    printf("Starting camera software profiling program (single grayscale+sobel custom instruction)\n");
+    printf("Starting camera software profiling program (single CI + SPM/DMA)\n");
 
     volatile uint32_t* switches = (uint32_t*)SWITCHES_BASE_ADDRESS;
     volatile uint32_t* vga = (uint32_t*)VGA_BASE_ADDRESS;
+    (void)switches;
 
     vga_clear();
 
@@ -246,14 +395,16 @@ int main() {
     // (I2C + delay + camera CIs) returns 0/garbage when run with the caches on
     cache_init();
 
+    dma_selftest();
+    dma_set_burst(DMA_BURST_WORDS);
+
     // Display configuration
     vga[0] = swap_u32(camParams.nrOfPixelsPerLine);
 
-    //perf_init();
     perf_setup_cache_counters();
     sobel_reset();
 
-    count_reset(&cache_opt_stats);
+    count_reset(&spm_dma_stats);
 
     // start filling the first buffer before entering the loop
     takeSingleImageNonBlocking((uint32_t)&rgb565[0][0]);
@@ -263,6 +414,7 @@ int main() {
         // buffer captured during the previous iteration, processed in this one
         const uint32_t idxBuffer = i & 1;
 
+        dma_wait_polls = 0;
         perf_start();
         // wait until the camera has finished writing the current buffer
         waitForNextImage();
@@ -274,21 +426,21 @@ int main() {
         vga[2] = swap_u32(2);
         vga[3] = swap_u32((uint32_t)&sobel[0]);
 
-        // the D$ does not snoop the camera: drop stale data of the previous image
-        dcache_flush();
+        if (i == 0)
+            printf("frame 0: image received, starting DMA processing\n");
 
+        // the pixels never go through the D$: no flush before or after
+        sobelFilterFrame(rgb565[idxBuffer]);
 
-        for (uint32_t line = 1; line < HEIGHT - 1; line++) {
-            sobelFilterLine(rgb565[idxBuffer], line);
-        }
-        // write the last dirty lines back so that the VGA sees them
-        dcache_flush();
         perf_stop();
+        if (i == 0) {
+            printf("frame 0 done\n");
+            dma_check_status("first frame");
+        }
         delay_blocking_usec(1);
-        count_stats(&cache_opt_stats);
+        count_stats(&spm_dma_stats);
     }
-    perf_print_stats("Total pipeline perf (Capture, single CI grayscale+sobel)", &cache_opt_stats);
+    perf_print_stats("Total pipeline perf (Capture, single CI + SPM/DMA)", &spm_dma_stats);
     //soft_reset();
     return 0;
 }
-

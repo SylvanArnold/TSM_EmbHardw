@@ -1,5 +1,5 @@
 # BEGIN: You can modify the following region
-PROJECT = 07-camera-program-2-ci
+PROJECT = 05-camera-program-no-ci
 DEBUG ?= 0
 CFLAGS ?=-O3
 LDFLAGS ?=

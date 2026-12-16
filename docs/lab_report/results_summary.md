@@ -4,7 +4,7 @@ Aggregated from [lab_notes.md](lab_notes.md). Image: 640×480 = 307 200 pixels, 
 Cycles/pixel (c/px) = (grayscale + sobel cycles) / 307 200, unless stated otherwise.
 "Step gain" is relative to the previous row; "Total gain" is relative to the section baseline.
 
-**Overall: 30 627 cycles/px → 17.41 cycles/px (~1760×), from ~0.006 to 11.1 images/s.**
+**Overall: 30 627 cycles/px → 28.15 cycles/px (~1090×), from ~0.006 to 6.86 images/s.**
 
 ## TP 1: software profiling and optimisation
 
@@ -54,9 +54,8 @@ Final settings: I$ 8 KB 2-way LRU; D$ 4-way LRU write-back with MESI + snarfing.
 | 2 | + stateful pipelined Sobel CI (3-pixel sliding window) | 35.20 | 1.77× | – | D$ stalls rise to 59 % |
 | 3 | Full pipeline incl. blocking capture (new reference) | 51.27 | – | 3.77 | Capture now counted |
 | 4 | Non-blocking capture (double RGB565 buffer) | 38.53 | 1.33× | 5.02 | |
-| 5 | Single CI grayscale + sobel (2-cycle instruction) | 28.15 | 1.37× | 6.86 | Memory-bound: 60 % D$ stalls |
-| 6 | + scratchpad memory + DMA prefetch | **17.41** | 1.62× | **11.10** | D$ stalls down to 22 %, CPI 1.43 |
+| 5 | Single CI grayscale + sobel (2-cycle instruction) | **28.15** | 1.37× | **6.86** | Memory-bound: 60 % D$ stalls |
 
-Total gain over TP3 (steps 3 → 6, full pipeline): 51.27 → 17.41 c/px, **2.94×**.
+Total gain over TP3 (steps 3 → 5, full pipeline): 51.27 → 28.15 c/px, **1.82×**.
 
 Next ideas (not implemented yet): pipeline grayscale + sobel inside the CI for 1 cycle/pixel throughput; process two kernels in parallel.

@@ -23,13 +23,8 @@ Cycles/pixel (c/px) = (grayscale + sobel cycles) / 307 200, unless stated otherw
 | 4b | + hoist `line*width`, 32-bit memory accesses in grayscale | 3.269 s | – | – | – | – | – |
 | 4c | + simplified RGB→gray coefficients (no extra shifts) | 2.707 s | – | – | – | – | – |
 | 4d | + 32-bit writes in sobel → **final manual version** | 2.707 s | 9.338 s | 2 329 | 1.21× vs 4a | 13.15× | 85 K |
-| 5 | AI (Claude) optimised code | 2.423 s | 4.079 s | 1 257 | 1.85× | 24.36× | – |
-
-Takeaways: `-O0`→`-O1` is the biggest compiler step, `-O2` adds almost nothing, `-O3` gives another 2.5× on the sobel loops. Sobel filter is the bottleneck throughout.
 
 ## TP 2: cache optimisation
-
-Baseline = TP1 final code without caches (averaged over 10 images).
 
 | # | Step | c/px | Step gain | Total gain | Notes |
 |---|------|-----:|----------:|-----------:|-------|
@@ -43,8 +38,6 @@ Baseline = TP1 final code without caches (averaged over 10 images).
 | 4 | + I$ increased to 8 KB | 96.53 | 1.02× | 24.05× | I$ misses down to 1 934 |
 | 5 | + remove `volatile` on grayscale buffer | 78.22 | 1.23× | 29.68× | 0.404 s per image |
 
-Final settings: I$ 8 KB 2-way LRU; D$ 4-way LRU write-back with MESI + snarfing.
-
 ## TP 3: custom instructions and memory
 
 | # | Step | c/px | Step gain | Images/s | Notes |
@@ -55,7 +48,3 @@ Final settings: I$ 8 KB 2-way LRU; D$ 4-way LRU write-back with MESI + snarfing.
 | 3 | Full pipeline incl. blocking capture (new reference) | 51.27 | – | 3.77 | Capture now counted |
 | 4 | Non-blocking capture (double RGB565 buffer) | 38.53 | 1.33× | 5.02 | |
 | 5 | Single CI grayscale + sobel (2-cycle instruction) | **28.15** | 1.37× | **6.86** | Memory-bound: 60 % D$ stalls |
-
-Total gain over TP3 (steps 3 → 5, full pipeline): 51.27 → 28.15 c/px, **1.82×**.
-
-Next ideas (not implemented yet): pipeline grayscale + sobel inside the CI for 1 cycle/pixel throughput; process two kernels in parallel.

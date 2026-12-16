@@ -1,34 +1,14 @@
 # TSM-EmbHardw
 
-## Project Structure
+**Author:** Sylvan Arnold
 
-- [`bin`](bin): precompiled binary
-- [`bit`](bit): pregenerated bitstream
-- [`docs`](docs): documentation
-- [`soc/00-camera-program-baseline`](soc/00-camera-program-baseline): program source files, which are recompiled into the binary and loaded onto the softcore
-- [`soc/or1300`](soc/or1300): softcore source files, which are used to regenerate the bitstream
+This repository contains my work for the sobel filter lab of the TSM Embedded Hardware course.
 
-## Project Setup
+## Repository structure
 
-Clone with:
-```sh
-git clone https://github.com/AGS-L/TSM_EmbHardw.git
-```
+- [`docs/lab_report/lab_notes.md`](docs/lab_report/lab_notes.md): my lab notes, every test and measurement in chronological order
+- [`docs/lab_report/results_summary.md`](docs/lab_report/results_summary.md): aggregated results, one table per TP with step/total gains
+- [`soc/NN-*`](soc): programs, **numbered in implementation order** (`00` = provided baseline, highest = latest)
+  - `*-camera-profiling-*`: profile and measure the optimisation solutions
+  - `*-camera-program-*`: the real application, camera → grayscale/sobel → VGA, no measurement code
 
-**Note**: These instructions have been taken from another source. Only the 'Windows native' instructions have been verified. If any documentation is unclear, please let us know so it may be improved.
-
-Instructions for different OSes:
-
-- [Linux](docs/README_linux.md)
-- [macOS](docs/README_macOS.md)
-- Windows
-  - [Windows WSL](docs/README_windows_WSL.md)
-  - [Windows native](docs/README_windows.md)
-
-# Credit
-
-<https://gecko5education.ti.bfh.ch/index.html>
-
-## License
-
-See [LICENSE](LICENSE)

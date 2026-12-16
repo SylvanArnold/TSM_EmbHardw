@@ -1,39 +1,3 @@
-# What are compiler optimization levels doing?
-
-The compiler can rewrite the program however it likes, as long as the
-observable result stays the same (the *as-if* rule). It gains performance in
-three ways: **execute fewer instructions**, **use cheaper instructions**, and
-**keep the CPU busy** (fewer memory accesses, fewer pipeline stalls).
-
-
-| Strategy                         | What it does                                                                            | Gain                                              |
-| -------------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------- |
-| Constant folding / propagation   | Computes`3 * 4` or known values at compile time                                         | Fewer instructions at run time                    |
-| Dead code elimination            | Removes code whose result is never used or never reached                                | Smaller, faster code                              |
-| Common subexpression elimination | Computes`a * b` once when it appears several times                                      | Fewer instructions                                |
-| Register allocation              | Keeps variables in registers instead of on the stack                                    | Fewer memory loads/stores                         |
-| Strength reduction               | Replaces costly ops by cheap ones (`x * 8` → `x << 3`, multiply in a loop → addition) | Cheaper instructions                              |
-| Loop-invariant code motion       | Moves a computation that doesn't change out of the loop                                 | Done once instead of N times                      |
-| Function inlining                | Pastes the body of a small function at the call site                                    | No call/return overhead, opens more optimizations |
-| Loop unrolling                   | Repeats the loop body several times per iteration                                       | Fewer branches and counter updates                |
-| Vectorization (SIMD)             | Processes several array elements with one instruction                                   | Up to 4–16× on data loops                       |
-| Instruction scheduling           | Reorders instructions so the pipeline doesn't wait on results                           | Fewer stalls                                      |
-
-What each GCC level roughly turns on:
-
-
-| Level | Strategies                                                                                 | Trade-off                          |
-| ----- | ------------------------------------------------------------------------------------------ | ---------------------------------- |
-| `-O0` | None: each line maps to code, every variable lives in memory                               | Easy to debug, slow                |
-| `-O1` | Constant folding, dead code, register allocation, simple CSE                               | Quick to compile, big gain already |
-| `-O2` | `-O1` + scheduling, inlining of small functions, strength reduction, loop-invariant motion | Usual release default              |
-| `-O3` | `-O2` + aggressive inlining, loop unrolling, vectorization                                 | Fastest on loops, larger binary    |
-| `-Os` | `-O2` minus what grows the code                                                            | Small binary (flash-limited MCUs)  |
-
-!!! warning
-With optimizations on, variables may "disappear" in the debugger and code
-that relies on undefined behaviour (or a missing `volatile` on a hardware
-register) can break. Read registers through `volatile` pointers.
 
 # TP 1: software profiling and optimization
 
@@ -275,22 +239,6 @@ Single sobel kernel result     : 8
 ```
 
 File size: 85K
-
-## AI optimization results
-
-I asked Claude to optimise the code even further:
-
-```
-Image Capture cycles             [08] : 4742738 cycles
-Image Capture time               [08] : 00:00:00.079
-Grayscale cycles                 [08] : 143981145 cycles
-Grayscale time                   [08] : 00:00:02.423
-Sobel filter cycles              [08] : 242301505 cycles
-Sobel filter time                [08] : 00:00:04.079
-Single sobel kernel cycles       [08] : 1578 cycles
-```
-
-> AI is wild...
 
 # TP 2: cache optimization
 
@@ -692,25 +640,7 @@ We gained a bit of performance, now we see that the bottleneck is the memory acc
 
 ## Further improvements
 
-- Use scratchpad memory and dma to preload the data in parallel of processing. => addresses the memory bottleneck:
-
-```
---- Total pipeline perf (Capture, single CI + SPM/DMA) ---
-  cycles             : 5349883
-  cycles/pixel       : 17.41
-  instructions       : 3726978
-  CPI                : 1.43
-  D$ accesses        : 9593
-  D$ misses          : 0
-  D$ miss rate       : 0.00 %
-  D$ stall cycles    : 1188882 (22.22 % of cycles)
-  I$ misses          : 11
-  DMA busy polls     : 0 (status reads while waiting for the DMA)
-  CPU frequency      : 59400 kHz
-  execution time     : 90.065 ms
-  images/second      : 11.10
-```
-!!!!MAGIC!!!!
+- Use scratchpad memory and dma to preload the data in parallel of processing. 
 
 For the ci: pipeline grayscale + sobel to have a throughput of one cylce/pixel instead of 2
 - process two kernels in parallel

@@ -1,6 +1,6 @@
 {
     "makefile.configureOnOpen": false,
-    "makefile.makefilePath": "./soc/camera-program/",
+    "makefile.makefilePath": "./soc/00-camera-program-baseline/",
     "mbake.configPath": "./.bake.toml",
     "mbake.formatOnSave": false,
     "files.associations": {

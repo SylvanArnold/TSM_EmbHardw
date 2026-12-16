@@ -1,5 +1,5 @@
 # BEGIN: You can modify the following region
-PROJECT = camera-profiling
+PROJECT = 03-camera-custom-instr
 DEBUG ?= 0
 CFLAGS ?=-O3
 LDFLAGS ?=

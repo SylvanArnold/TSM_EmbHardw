@@ -1,5 +1,5 @@
 # BEGIN: You can modify the following region
-PROJECT = camera-profiling-spm-dma
+PROJECT = 05-camera-spm-dma
 DEBUG ?= 0
 CFLAGS ?=-O3
 LDFLAGS ?=

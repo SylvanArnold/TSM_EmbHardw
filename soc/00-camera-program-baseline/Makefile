@@ -1,5 +1,5 @@
 # BEGIN: You can modify the following region
-PROJECT = camera
+PROJECT = 00-camera-baseline
 DEBUG ?= 0
 CFLAGS ?=
 LDFLAGS ?=

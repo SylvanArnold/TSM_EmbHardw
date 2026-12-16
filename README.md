@@ -5,7 +5,7 @@
 - [`bin`](bin): precompiled binary
 - [`bit`](bit): pregenerated bitstream
 - [`docs`](docs): documentation
-- [`soc/camera-program`](soc/camera-program): program source files, which are recompiled into the binary and loaded onto the softcore
+- [`soc/00-camera-program-baseline`](soc/00-camera-program-baseline): program source files, which are recompiled into the binary and loaded onto the softcore
 - [`soc/or1300`](soc/or1300): softcore source files, which are used to regenerate the bitstream
 
 ## Project Setup

@@ -1,5 +1,5 @@
 # BEGIN: You can modify the following region
-PROJECT = camera-opt
+PROJECT = 06-camera-opt
 DEBUG ?= 0
 CFLAGS ?=-O3
 LDFLAGS ?=

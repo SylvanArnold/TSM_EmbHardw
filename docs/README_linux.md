@@ -177,4 +177,4 @@ To send the binary, follow these steps:
 
 ### Generating
 
-A base binary is provided, so (re)compile the binary only if you want to change the binary. If that is the case, run the [`Makefile`](../soc/camera-program/Makefile) by executing `make`. Rerun this command every time you want to recompile the binary.
+A base binary is provided, so (re)compile the binary only if you want to change the binary. If that is the case, run the [`Makefile`](../soc/00-camera-program-baseline/Makefile) by executing `make`. Rerun this command every time you want to recompile the binary.

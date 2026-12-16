@@ -3,7 +3,7 @@
         {
             "name": "Camera Program - Windows",
             "includePath": [
-                "${workspaceFolder}/soc/camera-program/support/include/**",
+                "${workspaceFolder}/soc/00-camera-program-baseline/support/include/**",
                 "C:/msys64/opt/or1k_toolchain/lib/gcc/or1k-elf/15.2.0/include/**"
             ],
             "defines": [
@@ -16,7 +16,7 @@
         {
             "name": "Camera Program - Unix",
             "includePath": [
-                "${workspaceFolder}/soc/camera-program/support/include/**",
+                "${workspaceFolder}/soc/00-camera-program-baseline/support/include/**",
                 "/opt/or1k_toolchain/lib/gcc/or1k-elf/15.2.0/include/**"
             ],
             "defines": [

@@ -1,6 +1,6 @@
 # Build, upload and run programs on the GECKO5 / OR1300 board.
-#   just run 02-camera-program-compiler-and-cache
-#   just run 02-camera-program-compiler-and-cache idle=0     # log until Ctrl-C
+#   just run 02-camera-profiling-compiler-and-cache
+#   just run 02-camera-profiling-compiler-and-cache idle=0     # log until Ctrl-C
 
 port := env("FPGA_PORT", "/dev/ttyUSB1")
 # BIOS command that starts the loaded program (this bitstream's BIOS uses "$")

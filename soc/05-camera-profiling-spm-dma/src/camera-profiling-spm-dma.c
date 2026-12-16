@@ -1,3 +1,8 @@
+/*
+ * NOTE: this optmimisation is 100 % AI-generated.
+ * I did not have time left to implement it myself and I wanted to see how far we could go in the optimisation
+ */
+
 #include <ov7670.h>
 #include <stdio.h>
 #include <swap.h>

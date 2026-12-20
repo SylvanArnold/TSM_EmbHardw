@@ -4,6 +4,8 @@
 
 This repository contains my work for the sobel filter lab of the TSM Embedded Hardware course.
 
+**Latest Code:** soc/07-camera-program-1-ci
+
 ## Repository structure
 
 - [`docs/lab_report/lab_notes.md`](docs/lab_report/lab_notes.md): my lab notes, every test and measurement in chronological order
